@@ -950,6 +950,11 @@
   dependencies:
     undici-types ">=7.24.0 <7.24.7"
 
+"@types/redis-errors@1.2.3":
+  version "1.2.3"
+  resolved "https://registry.npmjs.org/@types/redis-errors/-/redis-errors-1.2.3.tgz#3f277a3ac6d423bb0eb0edc556ec88e9ce0d7236"
+  integrity sha512-ybB72cxcXNRExWZzQsQNmhmkRc4YG++1/Jcgbx46JitiLf0fNEHGN3VQ4kfjPtgFTxGXzBlH3EIclTEjLTswGw==
+
 "@types/sinonjs__fake-timers@15.0.1":
   version "15.0.1"
   resolved "https://registry.yarnpkg.com/@types/sinonjs__fake-timers/-/sinonjs__fake-timers-15.0.1.tgz"

@@ -55,6 +55,7 @@
     "@types/node": "24.19.2",
     "@types/sinonjs__fake-timers": "15.0.1",
     "@types/ws": "8.18.2",
+    "@types/redis-errors": "1.2.3",
     "@typescript-eslint/eslint-plugin": "8.72.1",
     "@typescript-eslint/parser": "8.72.1",
     "ava": "8.3.0",
