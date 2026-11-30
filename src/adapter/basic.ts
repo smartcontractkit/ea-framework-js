@@ -281,6 +281,9 @@ export class Adapter<
       const maxCooldown = this.config.settings.CACHE_REDIS_MAX_RECONNECT_COOLDOWN
       const redisOptions = {
         enableAutoPipelining: true, // This will make multiple commands be batch automatically
+        // ioredis 6 defaults to RESP3, which requires Redis >= 6. Keep the v5 wire
+        // protocol so we stay compatible with older deployed Redis servers.
+        protocol: 2 as const,
         host: this.config.settings.CACHE_REDIS_HOST,
         port: this.config.settings.CACHE_REDIS_PORT,
         password: this.config.settings.CACHE_REDIS_PASSWORD,
