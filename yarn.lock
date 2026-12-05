@@ -1936,10 +1936,10 @@ eventsource-parser@^4.1.3:
   resolved "https://registry.npmjs.org/eventsource-parser/-/eventsource-parser-4.1.3.tgz#365be753e773294b363516f01b2e26a12b834ec7"
   integrity sha512-jZVIVilXZfAx6H20ZKKEj5dabbpD9ETmMj3uHsjMmgBzBHB6tsHrmdWB4mAiy3amtN6MOoVkfXRQu4wf1n88Rw==
 
-eventsource@5.1.6:
-  version "5.1.6"
-  resolved "https://registry.npmjs.org/eventsource/-/eventsource-5.1.6.tgz#04581ab4629b9a494350e561b461020db7c640f4"
-  integrity sha512-I5ULjy2xBT7lqLP9jgi7AzNDzs+gGW9v/HcY6c9/oAsOQVMwAQXG2wWul65PXeUdvjvZSel9E6xrl+QE0S+y+Q==
+eventsource@5.1.7:
+  version "5.1.7"
+  resolved "https://registry.npmjs.org/eventsource/-/eventsource-5.1.7.tgz#fadc1a55148532ebb31763cb9520884ab8eca0e3"
+  integrity sha512-MzBqNWNpfn300CFN8Cj32IJTnt43aDh/rY+cZOxW7Ph8PreCzz1RnR6otijBoUPk1oep1/H9xQggUb86FUlRTw==
   dependencies:
     eventsource-parser "^4.1.3"
 
