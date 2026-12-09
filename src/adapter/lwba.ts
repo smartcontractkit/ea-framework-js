@@ -63,6 +63,8 @@ export const validateLwbaResponse = (bid?: number, mid?: number, ask?: number): 
  */
 export class LwbaEndpoint<T extends LwbaEndpointGenerics> extends AdapterEndpoint<T> {
   constructor(params: AdapterEndpointParams<T>) {
+    // LWBA responses are quote-shaped by definition; never strip bid/ask from them.
+    params.quoteFieldsMode = 'preserve'
     if (!params.aliases) {
       params.aliases = []
     }
@@ -98,6 +100,8 @@ export class LwbaEndpoint<T extends LwbaEndpointGenerics> extends AdapterEndpoin
 
     super(params)
     this.inversionTransform ??= invertQuote<T>
+    this.bidAskInversionTransform ??= invertQuote<T>
+    this.supportsBidAsk = true
   }
 
   protected override resultValidator(

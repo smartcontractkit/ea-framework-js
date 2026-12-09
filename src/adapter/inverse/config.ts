@@ -3,6 +3,13 @@ import { AdapterInputError } from '../../validation/error'
 /** Reserved request parameter that enables inversion. */
 export const INVERSION_PARAM = 'inversion'
 
+/**
+ * Reserved request parameter that asks the adapter to expose bid/ask/mid quote fields.
+ * This is intentionally separate from inversion: inversion alone keeps single-value behavior,
+ * while `bidAsk: true` opts the feed into quote fields and quote-aware inversion.
+ */
+export const BID_ASK_PARAM = 'bidAsk'
+
 /** Config accepted from the request/jobspec. */
 export type InversionRequestConfig = {
   enabled: boolean
@@ -37,6 +44,29 @@ export const validateInversionRequestConfig = (config: unknown): InversionReques
   return { enabled: config['enabled'] as boolean }
 }
 
+/** Validate the request-level bid/ask flag. */
+export const validateBidAskRequestConfig = (value: unknown): boolean => {
+  if (typeof value !== 'boolean') {
+    throw new AdapterInputError({
+      statusCode: 400,
+      message: `[Param: ${BID_ASK_PARAM}] must be a boolean`,
+    })
+  }
+  return value
+}
+
+/** Read the bid/ask flag from params without throwing on domain-param collisions. */
+export const getBidAskConfig = (params: unknown): boolean | undefined => {
+  if (!isRecord(params) || !Object.prototype.hasOwnProperty.call(params, BID_ASK_PARAM)) {
+    return undefined
+  }
+  const value = params[BID_ASK_PARAM]
+  return typeof value === 'boolean' ? value : undefined
+}
+
+/** Whether params explicitly ask for bid/ask quote fields. */
+export const hasBidAskEnabled = (params: unknown): boolean => getBidAskConfig(params) === true
+
 /**
  * Read inversion config from params. Checks the property first so Proxy-based
  * test doubles that throw on unknown access stay safe.
@@ -55,12 +85,15 @@ export const getInversionConfig = (params: unknown): InversionRequestConfig | un
 export const hasInversionEnabled = (params: unknown): boolean =>
   getInversionConfig(params)?.enabled === true
 
-/** Remove the request-only inversion param before provider calls and grouping. */
+/** Remove request-only variant params before provider calls and grouping. */
 export const toProviderParams = <T extends Record<string, unknown>>(params: T): T => {
-  if (!Object.prototype.hasOwnProperty.call(params, INVERSION_PARAM)) {
+  const hasInversion = Object.prototype.hasOwnProperty.call(params, INVERSION_PARAM)
+  const hasBidAsk = Object.prototype.hasOwnProperty.call(params, BID_ASK_PARAM)
+  if (!hasInversion && !hasBidAsk) {
     return params
   }
   const copy = { ...params }
   delete copy[INVERSION_PARAM]
+  delete copy[BID_ASK_PARAM]
   return copy
 }

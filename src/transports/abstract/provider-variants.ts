@@ -3,7 +3,7 @@
  * result out to the active raw and inverse cache variants.
  */
 import type { TransportGenerics } from '..'
-import { hasInversionEnabled, toProviderParams } from '../../adapter/inverse'
+import { hasBidAskEnabled, hasInversionEnabled, toProviderParams } from '../../adapter/inverse'
 import type { TimestampedProviderResult } from '../../util/types'
 import type { TypeFromDefinition } from '../../validation/input-params'
 
@@ -35,11 +35,13 @@ export const calculateProviderParamsKey = (params: Record<string, unknown>): str
 
 export class ProviderVariantResolver<T extends TransportGenerics> {
   private variants = new Map<string, TypeFromDefinition<T['Parameters']>[]>()
+  private bidAskKeys = new Set<string>()
 
   group(entries: TypeFromDefinition<T['Parameters']>[]): TypeFromDefinition<T['Parameters']>[] {
     const hasInversion = entries.some((entry) => hasInversionEnabled(entry))
+    const hasBidAsk = entries.some((entry) => hasBidAskEnabled(entry))
 
-    if (!hasInversion) {
+    if (!hasInversion && !hasBidAsk) {
       this.reset()
       return entries
     }
@@ -59,15 +61,27 @@ export class ProviderVariantResolver<T extends TransportGenerics> {
 
     return Array.from(groups, ([key, group]) => {
       const hasInversionVariant = group.some((entry) => hasInversionEnabled(entry))
-      if (!hasInversionVariant) {
+      const hasBidAskVariant = group.some((entry) => hasBidAskEnabled(entry))
+      if (!hasInversionVariant && !hasBidAskVariant) {
         return group[0]
       }
 
       this.variants.set(key, group)
+      if (hasBidAskVariant) {
+        this.bidAskKeys.add(key)
+      }
       return toProviderParams(group[0] as Record<string, unknown>) as TypeFromDefinition<
         T['Parameters']
       >
     })
+  }
+
+  /**
+   * Whether any active variant for these provider-facing params asked for bid/ask.
+   * Transports can use this to avoid extracting quote fields for result-only pairs.
+   */
+  wantsBidAsk(params: TypeFromDefinition<T['Parameters']> | Record<string, unknown>): boolean {
+    return this.bidAskKeys.has(calculateProviderParamsKey(params as Record<string, unknown>))
   }
 
   resolve(results: TimestampedProviderResult<T>[]): TimestampedProviderResult<T>[] {
@@ -103,5 +117,6 @@ export class ProviderVariantResolver<T extends TransportGenerics> {
 
   private reset(): void {
     this.variants.clear()
+    this.bidAskKeys.clear()
   }
 }

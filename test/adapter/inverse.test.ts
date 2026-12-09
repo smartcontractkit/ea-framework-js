@@ -1,10 +1,14 @@
 import test from 'ava'
 import {
+  hasBidAskEnabled,
   hasInversionEnabled,
   InversionTransform,
+  invertPriceQuote,
   invertQuote,
   invertSingleValue,
+  validateBidAskRequestConfig,
   validateInversionRequestConfig,
+  validatePriceQuote,
 } from '../../src/adapter/inverse'
 import {
   LwbaEndpointInputParametersDefinition,
@@ -81,8 +85,56 @@ const quoteAttempt = (
   },
 })
 
+type PriceQuoteGenerics = {
+  Parameters: PriceEndpointInputParametersDefinition
+  Response: {
+    Result: number
+    Data: {
+      result: number
+      bid?: number
+      ask?: number
+      mid?: number
+      bidSize?: number
+      askSize?: number
+    }
+  }
+}
+
+type PriceQuoteAttemptOptions = {
+  bid?: number
+  ask?: number
+  mid?: number | null
+  bidSize?: number
+  askSize?: number
+}
+
+const priceQuoteAttempt = (
+  result: number,
+  options: PriceQuoteAttemptOptions = {},
+): TimestampedProviderResult<PriceQuoteGenerics> => ({
+  params: {
+    base: 'BTC',
+    quote: 'USD',
+  } as unknown as TimestampedProviderResult<PriceQuoteGenerics>['params'],
+  response: {
+    result,
+    data: {
+      result,
+      ...(options.bid === undefined ? {} : { bid: options.bid }),
+      ...(options.ask === undefined ? {} : { ask: options.ask }),
+      ...(options.mid === undefined ? {} : { mid: options.mid }),
+      ...(options.bidSize === undefined ? {} : { bidSize: options.bidSize }),
+      ...(options.askSize === undefined ? {} : { askSize: options.askSize }),
+    } as unknown as PriceQuoteGenerics['Response']['Data'],
+    timestamps,
+  },
+})
+
 const isError = (
-  result: TimestampedProviderResult<SingleValueGenerics> | TimestampedProviderResult<QuoteGenerics>,
+  result:
+    | TimestampedProviderResult<SingleValueGenerics>
+    | TimestampedProviderResult<QuoteGenerics>
+    | TimestampedProviderResult<PriceQuoteGenerics>,
 ): result is TimestampedProviderResult<SingleValueGenerics> & {
   response: TimestampedProviderErrorResponse
 } => Boolean(result.response.errorMessage)
@@ -246,6 +298,127 @@ test('quote inversion rejects invalid quotes and overflow with 502', (t) => {
       t.is(output.response.statusCode, 502, name)
     }
   }
+})
+
+test('bidAsk request config accepts only booleans', (t) => {
+  for (const config of [undefined, null, 'true', 1, {}, []]) {
+    t.throws(() => validateBidAskRequestConfig(config), { instanceOf: AdapterInputError })
+  }
+
+  t.true(validateBidAskRequestConfig(true))
+  t.false(validateBidAskRequestConfig(false))
+  t.true(hasBidAskEnabled({ bidAsk: true }))
+  t.false(hasBidAskEnabled({ bidAsk: false }))
+  t.false(hasBidAskEnabled({}))
+})
+
+test('price quote inversion inverts result and quote fields and swaps sizes', (t) => {
+  const input = priceQuoteAttempt(1.1, {
+    bid: 1,
+    ask: 1.2,
+    mid: 1.1,
+    bidSize: 10,
+    askSize: 20,
+  })
+  const output = invertPriceQuote(input)
+
+  t.is(isError(output), false)
+  if (isError(output)) {
+    return
+  }
+
+  const data = (output.response as { data: PriceQuoteGenerics['Response']['Data'] }).data
+  const result = (output.response as { result: number }).result
+
+  t.true(Math.abs(result - 1 / 1.1) < 1e-12)
+  t.true(Math.abs(data.result - 1 / 1.1) < 1e-12)
+  t.true(Math.abs((data.bid as number) - 1 / 1.2) < 1e-12)
+  t.true(Math.abs((data.ask as number) - 1) < 1e-12)
+  t.true(Math.abs((data.mid as number) - 1 / 1.1) < 1e-12)
+  t.is(data.bidSize, 20)
+  t.is(data.askSize, 10)
+
+  // Input must not be mutated.
+  const inputData = (input.response as { data: PriceQuoteGenerics['Response']['Data'] }).data
+  t.is(inputData.result, 1.1)
+  t.is(inputData.bid, 1)
+  t.is(inputData.ask, 1.2)
+})
+
+test('price quote inversion derives mid when the provider omits it', (t) => {
+  const output = invertPriceQuote(priceQuoteAttempt(1.1, { bid: 1, ask: 1.2 }))
+  t.is(isError(output), false)
+  if (isError(output)) {
+    return
+  }
+
+  const data = (output.response as { data: PriceQuoteGenerics['Response']['Data'] }).data
+  t.true(Math.abs((data.mid as number) - (1 / 1.2 + 1) / 2) < 1e-12)
+})
+
+test('price quote validation rejects missing or inconsistent quote fields', (t) => {
+  const valid = priceQuoteAttempt(1.1, { bid: 1, ask: 1.2, mid: 1.1 })
+  t.is(validatePriceQuote(valid), valid)
+
+  const missingBid = priceQuoteAttempt(1.1)
+  const missingData = priceQuoteAttempt(1.1, { bid: 1, ask: 1.2 })
+  delete (missingData.response as { data?: unknown }).data
+
+  const cases: [string, TimestampedProviderResult<PriceQuoteGenerics>][] = [
+    ['missing bid and ask', missingBid],
+    ['zero bid', priceQuoteAttempt(1.1, { bid: 0, ask: 1.2, mid: 1.1 })],
+    ['negative ask', priceQuoteAttempt(1.1, { bid: 1, ask: -1.2, mid: 1.1 })],
+    ['crossed quote', priceQuoteAttempt(1.1, { bid: 1.2, ask: 1, mid: 1.1 })],
+    ['mid outside quote', priceQuoteAttempt(1.1, { bid: 1, ask: 1.2, mid: 1.3 })],
+    ['result outside quote', priceQuoteAttempt(1.3, { bid: 1, ask: 1.2, mid: 1.1 })],
+    ['non-finite bid', priceQuoteAttempt(1.1, { bid: Number.NaN, ask: 1.2, mid: 1.1 })],
+    ['missing data', missingData],
+  ]
+
+  for (const [name, attempt] of cases) {
+    const output = validatePriceQuote(attempt)
+    t.true(isError(output), name)
+    if (isError(output)) {
+      t.is(output.response.statusCode, 502, name)
+    }
+  }
+})
+
+test('price quote inversion rejects invalid quotes with 502', (t) => {
+  const cases: [string, TimestampedProviderResult<PriceQuoteGenerics>][] = [
+    ['missing quote', priceQuoteAttempt(1.1)],
+    ['zero bid', priceQuoteAttempt(1.1, { bid: 0, ask: 1.2, mid: 1.1 })],
+    ['crossed quote', priceQuoteAttempt(1.1, { bid: 1.2, ask: 1, mid: 1.1 })],
+    [
+      'overflowing inverse',
+      priceQuoteAttempt(Number.MIN_VALUE, {
+        bid: Number.MIN_VALUE,
+        ask: Number.MIN_VALUE,
+      }),
+    ],
+  ]
+
+  for (const [name, attempt] of cases) {
+    const output = invertPriceQuote(attempt)
+    t.true(isError(output), name)
+    if (isError(output)) {
+      t.is(output.response.statusCode, 502, name)
+    }
+  }
+})
+
+test('price quote transforms leave provider errors unchanged', (t) => {
+  const input: TimestampedProviderResult<PriceQuoteGenerics> = {
+    params: priceQuoteAttempt(1.1).params,
+    response: {
+      statusCode: 502,
+      errorMessage: 'provider error',
+      timestamps,
+    },
+  }
+
+  t.is(validatePriceQuote(input), input)
+  t.is(invertPriceQuote(input), input)
 })
 
 const inputParameters = new InputParameters(priceEndpointInputParametersDefinition)

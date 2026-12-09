@@ -39,6 +39,7 @@ type SSETransportGenerics = TransportGenerics & {
  */
 export class SseTransport<T extends SSETransportGenerics> extends StreamingTransport<T> {
   supportsInversion = true
+  supportsBidAsk = true
   EventSource: typeof EventSource = EventSource
   eventListeners!: {
     type: string
