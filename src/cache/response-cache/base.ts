@@ -87,9 +87,21 @@ export abstract class ResponseCache<
     if (this.bidAskResultValidator) {
       const bidAskValidator = this.bidAskResultValidator
       prepared = prepared.map((result) => {
-        return hasBidAskEnabled(result.params) && !result.response.errorMessage
-          ? bidAskValidator(result)
-          : result
+        if (!hasBidAskEnabled(result.params) || result.response.errorMessage) {
+          return result
+        }
+        try {
+          return bidAskValidator(result)
+        } catch (error) {
+          const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+          const safeDetail = censor(detail, CensorList.getAll()) ?? detail
+          censorLogs(() => logger.warn(`Bid/ask result validator threw: ${safeDetail}`))
+          return inversionError(
+            result.params,
+            result.response.timestamps,
+            `Bid/ask validation failed: ${safeDetail}`,
+          )
+        }
       })
     }
 

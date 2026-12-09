@@ -431,6 +431,10 @@ const inverseParams = {
   ...rawParams,
   inversion: { enabled: true },
 } as unknown as CacheParams
+const bidAskParams = {
+  ...rawParams,
+  bidAsk: true,
+} as unknown as CacheParams
 
 const providerResult = (
   params: CacheParams,
@@ -447,9 +451,13 @@ const providerResult = (
 const buildCache = ({
   transform,
   resultValidator,
+  bidAskResultValidator,
 }: {
   transform?: InversionTransform<SingleValueGenerics>
   resultValidator?: (
+    result: TimestampedProviderResult<SingleValueGenerics>,
+  ) => TimestampedProviderResult<SingleValueGenerics>
+  bidAskResultValidator?: (
     result: TimestampedProviderResult<SingleValueGenerics>,
   ) => TimestampedProviderResult<SingleValueGenerics>
 } = {}) => {
@@ -464,6 +472,9 @@ const buildCache = ({
   responseCache.inversionTransform = transform ?? invertSingleValue<SingleValueGenerics>
   if (resultValidator) {
     responseCache.resultValidator = resultValidator
+  }
+  if (bidAskResultValidator) {
+    responseCache.bidAskResultValidator = bidAskResultValidator
   }
   return { cache, responseCache }
 }
@@ -559,4 +570,27 @@ test.serial('inversion failures reject only the inverse variant', async (t) => {
       scenario.name,
     )
   }
+})
+
+test.serial('bidAsk result validator throws become 502 entries', async (t) => {
+  const { cache, responseCache } = buildCache({
+    bidAskResultValidator: () => {
+      throw new Error('bid ask boom')
+    },
+  })
+
+  await responseCache.write('test', [
+    {
+      params: bidAskParams,
+      response: {
+        data: { result: 4, bid: 3, ask: 5, mid: 4 } as unknown as { result: number },
+        result: 4,
+        timestamps,
+      },
+    },
+  ])
+
+  const cached = await cache.get(responseCache.getCacheKey('test', bidAskParams))
+  t.is((cached as { statusCode: number }).statusCode, 502)
+  t.true((cached as { errorMessage: string }).errorMessage.includes('bid ask boom'))
 })
