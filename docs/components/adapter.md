@@ -124,6 +124,20 @@ Inversion is atomic: invalid `bid`/`ask` makes the whole response 502. Provider 
 }
 ```
 
+For an inverted forex feed, use the provider-facing pair and add inversion:
+
+```json
+{
+  "endpoint": "forex",
+  "data": {
+    "base": "USD",
+    "quote": "CAD",
+    "inversion": { "enabled": true },
+    "bidAsk": true
+  }
+}
+```
+
 - `bidAsk: true` keeps or produces `data.bid`, `data.ask`, `data.mid`, and the size fields when present.
 - `bidAsk: true` + `inversion.enabled`: inverts both the single value and the full quote (`bid' = 1/ask`, `ask' = 1/bid`, `mid' = 1/mid` or the inverted midpoint).
 - `inversion.enabled` without `bidAsk`: existing single-value behavior. Quote fields are preserved or stripped according to the endpoint's `quoteFieldsMode`.
