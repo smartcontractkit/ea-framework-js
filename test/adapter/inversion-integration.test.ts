@@ -101,10 +101,15 @@ class UnsupportedInversionTransport extends ForegroundPriceTransport {
 
 class CacheTestTransport extends SubscriptionTransport<TestGenerics> {
   supportsInversion = true
+  supportsBidAsk = true
   providerEntries: Record<string, unknown>[] = []
 
   getSubscriptionTtlFromConfig(): number {
     return 1000
+  }
+
+  wantsBidAsk(entry: TestParams): boolean {
+    return this.variantResolver.wantsBidAsk(entry)
   }
 
   async backgroundHandler(
@@ -601,6 +606,22 @@ test.serial(
     const inverseCached = await getCached(dependencies.cache, transport, inverse)
     t.is(rawCached?.result, 4)
     t.is(inverseCached?.result, 0.25)
+  },
+)
+
+test.serial('provider variant resolver exposes bidAsk demand', async (t) => {
+  const { transport } = await runGrouping([btcUsd, withBidAsk(btcUsd)])
+
+  t.true(transport.wantsBidAsk(btcUsd))
+  t.true(transport.wantsBidAsk(withBidAsk(btcUsd)))
+})
+
+test.serial(
+  'provider variant resolver reports no bidAsk demand for result-only groups',
+  async (t) => {
+    const { transport } = await runGrouping([btcUsd])
+
+    t.false(transport.wantsBidAsk(btcUsd))
   },
 )
 
