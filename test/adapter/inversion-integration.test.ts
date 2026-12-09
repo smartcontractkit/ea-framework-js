@@ -882,3 +882,29 @@ test.serial('bidAsk on a transport without support is rejected with 400', async 
   t.is(response.statusCode, 400)
   t.true(response.json().error.message.includes('does not support bidAsk'))
 })
+
+test.serial('bidAsk on an endpoint without support is rejected with 400', async (t) => {
+  const transport = new CacheTestTransport()
+  const adapter = new Adapter({
+    name: 'TEST',
+    endpoints: [
+      new AdapterEndpoint<TestGenerics>({
+        name: 'test',
+        inputParameters,
+        transport,
+      }),
+    ],
+    config: new AdapterConfig({}, { envDefaultOverrides: cachePollingConfig }),
+  })
+  const testAdapter = await TestAdapter.startWithMockedCache(adapter, t.context as TestContext)
+
+  const response = await testAdapter.request({
+    endpoint: 'test',
+    base: 'BTC',
+    quote: 'USD',
+    bidAsk: true,
+  })
+
+  t.is(response.statusCode, 400)
+  t.true(response.json().error.message.includes('does not support bidAsk'))
+})
