@@ -141,7 +141,7 @@ For an inverted forex feed, use the provider-facing pair and add inversion:
 - `bidAsk: true` keeps or produces `data.bid`, `data.ask`, `data.mid`, and the size fields when present.
 - `bidAsk: true` + `inversion.enabled`: inverts both the single value and the full quote (`bid' = 1/ask`, `ask' = 1/bid`, `mid' = 1/mid` or the inverted midpoint).
 - `inversion.enabled` without `bidAsk`: existing single-value behavior. Quote fields are preserved or stripped according to the endpoint's `quoteFieldsMode`.
-- `bidAsk` must be boolean. A non-boolean value, an endpoint without quote support, or a transport without quote support returns 400.
+- `bidAsk` must be boolean. `false` is a no-op; a non-boolean value, an endpoint without quote support, or a transport without quote support returns 400.
 - `bidAsk: true` on an `includes` inverse pair returns 400. Use the provider-facing pair with `inversion` instead. The framework writes the fully inverted observation under the inverse key, and the streams shim passes it through because the provider-facing pair is not an includes inverse.
 - `quoteFieldsMode` controls legacy variants:
   - `preserve` (default): keep whatever the transport emitted. Matches EAs that already expose quote fields, such as ICE.
