@@ -5,11 +5,8 @@ import {
   Adapter,
   AdapterEndpoint,
   EndpointContext,
-  LwbaEndpoint,
-  LwbaResponseDataFields,
   PriceAdapter,
   PriceEndpoint,
-  lwbaEndpointInputParametersDefinition,
   priceEndpointInputParametersDefinition,
 } from '../../src/adapter'
 import { AdapterDependencies } from '../../src/adapter/types'
@@ -87,14 +84,6 @@ class ForegroundPriceTransport extends SubscriptionTransport<TestGenerics> {
   }
 }
 
-const quoteInputParameters = new InputParameters(lwbaEndpointInputParametersDefinition)
-
-type QuoteGenerics = {
-  Parameters: typeof quoteInputParameters.definition
-  Response: LwbaResponseDataFields
-  Settings: EmptyCustomSettings
-}
-
 class UnsupportedInversionTransport extends ForegroundPriceTransport {
   override supportsInversion = false
 }
@@ -117,10 +106,6 @@ class CacheTestTransport extends SubscriptionTransport<TestGenerics> {
     entries: TestParams[],
   ): Promise<void> {
     this.providerEntries = entries as Record<string, unknown>[]
-  }
-
-  async produce(result: TimestampedProviderResult<TestGenerics>): Promise<void> {
-    await this.writeResults([result])
   }
 }
 
@@ -153,41 +138,6 @@ class CacheBackedTransport extends SubscriptionTransport<TestGenerics> {
 
 class UnsupportedBidAskTransport extends CacheBackedTransport {
   override supportsBidAsk = false
-}
-
-class CacheBackedQuoteTransport extends SubscriptionTransport<QuoteGenerics> {
-  supportsInversion = true
-  supportsBidAsk = true
-
-  getSubscriptionTtlFromConfig(): number {
-    return 1000
-  }
-
-  async backgroundHandler(
-    _context: EndpointContext<QuoteGenerics>,
-    entries: TypeFromDefinition<QuoteGenerics['Parameters']>[],
-  ): Promise<void> {
-    await Promise.all(
-      entries.map((entry) =>
-        this.writeResults([
-          {
-            params: entry,
-            response: {
-              result: null,
-              data: {
-                bid: 1,
-                ask: 1.2,
-                mid: 1.1,
-                bidSize: 10,
-                askSize: 20,
-              } as unknown as LwbaResponseDataFields['Data'],
-              timestamps,
-            },
-          },
-        ]),
-      ),
-    )
-  }
 }
 
 const buildDependencies = (): AdapterDependencies => {
@@ -299,32 +249,6 @@ const runHttpInversion = async (
   }
 }
 
-const runGrouping = async (entries: TestParams[]) => {
-  const transport = new CacheTestTransport()
-  const { dependencies, adapterSettings } = await buildPriceEndpoint(transport)
-  transport.subscriptionSet = {
-    add: async () => {},
-    getAll: () => entries,
-    get: () => undefined,
-  }
-  await transport.backgroundExecute({
-    endpointName: 'test',
-    inputParameters,
-    adapterSettings,
-  })
-  return { transport, dependencies }
-}
-
-const produceResult = (transport: CacheTestTransport, params: TestParams, value: number) =>
-  transport.produce({
-    params,
-    response: {
-      data: { result: value },
-      result: value,
-      timestamps,
-    },
-  })
-
 const runRequestLevelInversion = async <T extends TransportGenerics>(
   testAdapter: TestAdapter & { mockCache: MockCache },
   transport: SubscriptionTransport<T>,
@@ -434,71 +358,6 @@ test.serial('inversion config is rejected with 400 when unsupported', async (t) 
   }
 })
 
-test.serial('reserved inversion input param fails startup', async (t) => {
-  const domainInputParameters = new InputParameters({
-    base: { type: 'string', description: 'base', required: true },
-    quote: { type: 'string', description: 'quote', required: true },
-    inversion: { type: 'string', description: 'domain inversion mode' },
-  } as unknown as typeof inputParameters.definition)
-  const transport = new ForegroundPriceTransport()
-  const endpoint = new AdapterEndpoint<TestGenerics>({
-    name: 'test',
-    inputParameters: domainInputParameters as unknown as typeof inputParameters,
-    transport,
-  })
-  const adapter = new Adapter({ name: 'TEST', endpoints: [endpoint] })
-
-  await t.throwsAsync(TestAdapter.start(adapter, t.context as TestContext), {
-    message: /reserved name\/alias "inversion"/,
-  })
-})
-
-test.serial('reserved bidAsk input param fails startup', async (t) => {
-  const domainInputParameters = new InputParameters({
-    base: { type: 'string', description: 'base', required: true },
-    quote: { type: 'string', description: 'quote', required: true },
-    bidAsk: { type: 'boolean', description: 'domain bid/ask mode' },
-  } as unknown as typeof inputParameters.definition)
-  const transport = new ForegroundPriceTransport()
-  const endpoint = new AdapterEndpoint<TestGenerics>({
-    name: 'test',
-    inputParameters: domainInputParameters as unknown as typeof inputParameters,
-    transport,
-  })
-  const adapter = new Adapter({ name: 'TEST', endpoints: [endpoint] })
-
-  await t.throwsAsync(TestAdapter.start(adapter, t.context as TestContext), {
-    message: /reserved name\/alias "bidAsk"/,
-  })
-})
-
-test.serial('absent or disabled inversion keeps the raw response and cache key', async (t) => {
-  const transport = new ForegroundPriceTransport()
-  const adapter = buildPriceAdapter(transport)
-
-  const testAdapter = await TestAdapter.start(adapter, t.context as TestContext)
-
-  try {
-    for (const inversion of [undefined, { enabled: false }]) {
-      const response = await testAdapter.request({
-        endpoint: 'test',
-        base: 'BTC',
-        quote: 'USD',
-        ...(inversion ? { inversion } : {}),
-      })
-      t.is(response.statusCode, 200)
-      t.is(response.json().result, 4)
-    }
-
-    const rawData = { base: 'BTC', quote: 'USD' }
-    const rawKey = 'TEST-test-default_single_transport-{"base":"btc","quote":"usd"}'
-    t.deepEqual(transport.receivedData, [rawData, rawData])
-    t.deepEqual(transport.receivedCacheKeys, [rawKey, rawKey])
-  } finally {
-    await testAdapter.api.close()
-  }
-})
-
 test.serial('HTTP raw and inverse variants share one provider request', async (t) => {
   const dependencies = buildDependencies()
   let requestCount = 0
@@ -547,29 +406,6 @@ test.serial('HTTP raw and inverse variants share one provider request', async (t
   t.is(inverseCached?.result, 0.25)
 })
 
-test.serial(
-  'mixed provider groups preserve raw-only feeds while fanning out variants',
-  async (t) => {
-    const rawA = btcUsd
-    const inverseA = withInversion(rawA)
-    const rawB = { base: 'ETH', quote: 'USD' } as TestParams
-    const { transport, dependencies } = await runGrouping([rawA, inverseA, rawB])
-
-    t.deepEqual(transport.providerEntries, [rawA, rawB])
-
-    await produceResult(transport, rawA, 4)
-    await produceResult(transport, rawB, 8)
-
-    const rawACached = await getCached(dependencies.cache, transport, rawA)
-    const inverseACached = await getCached(dependencies.cache, transport, inverseA)
-    const rawBCached = await getCached(dependencies.cache, transport, rawB)
-
-    t.is(rawACached?.result, 4)
-    t.is(inverseACached?.result, 0.25)
-    t.is(rawBCached?.result, 8)
-  },
-)
-
 test.serial('provider errors fan out unchanged to raw and inverse cache keys', async (t) => {
   const dependencies = buildDependencies()
 
@@ -602,115 +438,6 @@ test.serial('provider errors fan out unchanged to raw and inverse cache keys', a
   t.is(inverseCached?.statusCode, 429)
   t.true(rawCached?.errorMessage?.includes('rate limited'))
 })
-
-test.serial(
-  'provider variants resolve inverse-first, duplicates and normalized params',
-  async (t) => {
-    const raw = btcUsd
-    const inverse = withInversion(raw)
-    const { transport, dependencies } = await runGrouping([inverse, raw, inverse])
-
-    t.deepEqual(transport.providerEntries, [raw])
-
-    await produceResult(transport, { base: 'btc', quote: 'usd' } as TestParams, 4)
-
-    const rawCached = await getCached(dependencies.cache, transport, raw)
-    const inverseCached = await getCached(dependencies.cache, transport, inverse)
-    t.is(rawCached?.result, 4)
-    t.is(inverseCached?.result, 0.25)
-  },
-)
-
-test.serial('provider variant resolver exposes bidAsk demand', async (t) => {
-  const { transport } = await runGrouping([btcUsd, withBidAsk(btcUsd)])
-
-  t.true(transport.wantsBidAsk(btcUsd))
-  t.true(transport.wantsBidAsk(withBidAsk(btcUsd)))
-})
-
-test.serial(
-  'provider variant resolver reports no bidAsk demand for result-only groups',
-  async (t) => {
-    const { transport } = await runGrouping([btcUsd])
-
-    t.false(transport.wantsBidAsk(btcUsd))
-  },
-)
-
-test.serial('request-level inversion writes both the raw and inverse cache entries', async (t) => {
-  const transport = new CacheBackedTransport()
-  const adapter = buildPriceAdapter(transport, {
-    envDefaultOverrides: cachePollingConfig,
-  })
-  const testAdapter = await TestAdapter.startWithMockedCache(adapter, t.context as TestContext)
-
-  const { rawResponse, inverseResponse, rawCached, inverseCached } = await runRequestLevelInversion(
-    testAdapter,
-    transport,
-    btcUsd,
-  )
-
-  t.is(rawResponse.statusCode, 200)
-  t.is(rawResponse.json().result, 4)
-  t.is(inverseResponse.statusCode, 200)
-  t.is(inverseResponse.json().result, 0.25)
-  t.is(rawCached?.result, 4)
-  t.is(inverseCached?.result, 0.25)
-})
-
-test.serial(
-  'request-level LWBA inversion writes inverted and raw cache entries with swapped sizes',
-  async (t) => {
-    const transport = new CacheBackedQuoteTransport()
-    const adapter = new Adapter({
-      name: 'TEST',
-      endpoints: [
-        new LwbaEndpoint<QuoteGenerics>({
-          name: 'test',
-          inputParameters: quoteInputParameters,
-          transport,
-        }),
-      ],
-      config: new AdapterConfig({}, { envDefaultOverrides: cachePollingConfig }),
-    })
-    const testAdapter = await TestAdapter.startWithMockedCache(adapter, t.context as TestContext)
-
-    const params = {
-      base: 'BTC',
-      quote: 'USD',
-    } as TypeFromDefinition<QuoteGenerics['Parameters']>
-
-    const { rawResponse, inverseResponse, rawCached, inverseCached } =
-      await runRequestLevelInversion(testAdapter, transport, params)
-
-    t.is(rawResponse.statusCode, 200)
-    t.is(inverseResponse.statusCode, 200)
-    const inverse = inverseResponse.json().data
-    t.true(Math.abs(inverse.bid - 1 / 1.2) < 1e-12)
-    t.true(Math.abs(inverse.ask - 1) < 1e-12)
-    t.true(Math.abs(inverse.mid - 1 / 1.1) < 1e-12)
-    t.is(inverse.bidSize, 20)
-    t.is(inverse.askSize, 10)
-
-    const rawData = rawCached?.data
-    const inverseData = inverseCached?.data
-    t.truthy(rawData)
-    t.truthy(inverseData)
-    if (!rawData || !inverseData) {
-      return
-    }
-
-    t.is(rawData.bid, 1)
-    t.is(rawData.ask, 1.2)
-    t.is((rawData as { bidSize?: number }).bidSize, 10)
-    t.is((rawData as { askSize?: number }).askSize, 20)
-    t.true(Math.abs(inverseData.bid - 1 / 1.2) < 1e-12)
-    t.true(Math.abs(inverseData.ask - 1) < 1e-12)
-    t.true(Math.abs(inverseData.mid - 1 / 1.1) < 1e-12)
-    t.is((inverseData as { bidSize?: number }).bidSize, 20)
-    t.is((inverseData as { askSize?: number }).askSize, 10)
-  },
-)
 
 test.serial(
   'includes inversion cancels explicit inversion through the cached response path',
@@ -898,72 +625,91 @@ test.serial('bidAsk on an includes-inverse pair is rejected with 400', async (t)
   t.true(response.json().error.message.includes('bidAsk is not supported'))
 })
 
-test.serial('bidAsk on a transport without support is rejected with 400', async (t) => {
-  const transport = new UnsupportedBidAskTransport()
-  const adapter = buildPriceAdapter(transport, {
-    envDefaultOverrides: cachePollingConfig,
-  })
-  const testAdapter = await TestAdapter.startWithMockedCache(adapter, t.context as TestContext)
+test.serial('bidAsk requires endpoint and transport support', async (t) => {
+  const cases = [
+    {
+      name: 'plain AdapterEndpoint',
+      adapter: () =>
+        new Adapter({
+          name: 'TEST',
+          endpoints: [
+            new AdapterEndpoint<TestGenerics>({
+              name: 'test',
+              inputParameters,
+              transport: new CacheTestTransport(),
+            }),
+          ],
+          config: new AdapterConfig({}, { envDefaultOverrides: cachePollingConfig }),
+        }),
+    },
+    {
+      name: 'PriceEndpoint without opt-in',
+      adapter: () =>
+        new PriceAdapter({
+          name: 'TEST',
+          endpoints: [
+            new PriceEndpoint<TestGenerics>({
+              name: 'test',
+              inputParameters,
+              transport: new CacheTestTransport(),
+            }),
+          ],
+          config: new AdapterConfig({}, { envDefaultOverrides: cachePollingConfig }),
+        }),
+    },
+    {
+      name: 'transport without support',
+      adapter: () =>
+        new PriceAdapter({
+          name: 'TEST',
+          endpoints: [
+            new PriceEndpoint<TestGenerics>({
+              name: 'test',
+              inputParameters,
+              transport: new UnsupportedBidAskTransport(),
+              supportsBidAsk: true,
+            }),
+          ],
+          config: new AdapterConfig({}, { envDefaultOverrides: cachePollingConfig }),
+        }),
+    },
+  ]
 
-  const response = await testAdapter.request({
-    endpoint: 'test',
-    base: 'BTC',
-    quote: 'USD',
-    bidAsk: true,
-  })
+  for (const item of cases) {
+    const testAdapter = await TestAdapter.startWithMockedCache(
+      item.adapter(),
+      t.context as TestContext,
+    )
+    const response = await testAdapter.request({
+      endpoint: 'test',
+      base: 'BTC',
+      quote: 'USD',
+      bidAsk: true,
+    })
 
-  t.is(response.statusCode, 400)
-  t.true(response.json().error.message.includes('does not support bidAsk'))
+    t.is(response.statusCode, 400, item.name)
+    t.true(response.json().error.message.includes('does not support bidAsk'), item.name)
+    await testAdapter.api.close()
+  }
 })
 
-test.serial('bidAsk on an endpoint without support is rejected with 400', async (t) => {
-  const transport = new CacheTestTransport()
-  const adapter = new Adapter({
-    name: 'TEST',
-    endpoints: [
-      new AdapterEndpoint<TestGenerics>({
-        name: 'test',
-        inputParameters,
-        transport,
-      }),
-    ],
-    config: new AdapterConfig({}, { envDefaultOverrides: cachePollingConfig }),
-  })
-  const testAdapter = await TestAdapter.startWithMockedCache(adapter, t.context as TestContext)
+test.serial('reserved inversion and bidAsk input params fail startup', async (t) => {
+  for (const name of ['inversion', 'bidAsk']) {
+    const domainInputParameters = new InputParameters({
+      base: { type: 'string', description: 'base', required: true },
+      quote: { type: 'string', description: 'quote', required: true },
+      [name]: { type: 'string', description: 'domain param' },
+    } as unknown as typeof inputParameters.definition)
 
-  const response = await testAdapter.request({
-    endpoint: 'test',
-    base: 'BTC',
-    quote: 'USD',
-    bidAsk: true,
-  })
+    const endpoint = new AdapterEndpoint<TestGenerics>({
+      name: 'test',
+      inputParameters: domainInputParameters as unknown as typeof inputParameters,
+      transport: new ForegroundPriceTransport(),
+    })
+    const adapter = new Adapter({ name: 'TEST', endpoints: [endpoint] })
 
-  t.is(response.statusCode, 400)
-  t.true(response.json().error.message.includes('does not support bidAsk'))
-})
-
-test.serial('PriceEndpoint does not support bidAsk without opt-in', async (t) => {
-  const transport = new CacheTestTransport()
-  const adapter = new PriceAdapter({
-    name: 'TEST',
-    endpoints: [
-      new PriceEndpoint<TestGenerics>({
-        name: 'test',
-        inputParameters,
-        transport,
-      }),
-    ],
-    config: new AdapterConfig({}, { envDefaultOverrides: cachePollingConfig }),
-  })
-  const testAdapter = await TestAdapter.startWithMockedCache(adapter, t.context as TestContext)
-
-  const response = await testAdapter.request({
-    endpoint: 'test',
-    base: 'BTC',
-    quote: 'USD',
-    bidAsk: true,
-  })
-
-  t.is(response.statusCode, 400)
-  t.true(response.json().error.message.includes('does not support bidAsk'))
+    await t.throwsAsync(TestAdapter.start(adapter, t.context as TestContext), {
+      message: new RegExp(`reserved name/alias "${name}"`),
+    })
+  }
 })

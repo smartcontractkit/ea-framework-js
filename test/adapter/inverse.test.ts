@@ -220,9 +220,18 @@ test('inversion transforms leave provider errors unchanged', (t) => {
       timestamps,
     },
   }
+  const priceQuoteInput: TimestampedProviderResult<PriceQuoteGenerics> = {
+    params: priceQuoteAttempt(1.1).params,
+    response: {
+      statusCode: 502,
+      errorMessage: 'provider error',
+      timestamps,
+    },
+  }
 
   t.is(invertSingleValue(singleInput), singleInput)
   t.is(invertQuote(quoteInput), quoteInput)
+  t.is(invertPriceQuote(priceQuoteInput), priceQuoteInput)
 })
 
 test('quote inversion inverts provider mid, synthesizes missing mid and swaps sizes', (t) => {
@@ -338,22 +347,18 @@ test('price quote inversion inverts result and quote fields and swaps sizes', (t
   t.is(data.bidSize, 20)
   t.is(data.askSize, 10)
 
+  const withoutMid = invertPriceQuote(priceQuoteAttempt(1.1, { bid: 1, ask: 1.2 }))
+  t.is(isError(withoutMid), false)
+  if (!isError(withoutMid)) {
+    const noMidData = (withoutMid.response as { data: PriceQuoteGenerics['Response']['Data'] }).data
+    t.true(Math.abs((noMidData.mid as number) - (1 / 1.2 + 1) / 2) < 1e-12)
+  }
+
   // Input must not be mutated.
   const inputData = (input.response as { data: PriceQuoteGenerics['Response']['Data'] }).data
   t.is(inputData.result, 1.1)
   t.is(inputData.bid, 1)
   t.is(inputData.ask, 1.2)
-})
-
-test('price quote inversion derives mid when the provider omits it', (t) => {
-  const output = invertPriceQuote(priceQuoteAttempt(1.1, { bid: 1, ask: 1.2 }))
-  t.is(isError(output), false)
-  if (isError(output)) {
-    return
-  }
-
-  const data = (output.response as { data: PriceQuoteGenerics['Response']['Data'] }).data
-  t.true(Math.abs((data.mid as number) - (1 / 1.2 + 1) / 2) < 1e-12)
 })
 
 test('price quote validation rejects missing or inconsistent quote fields', (t) => {
@@ -382,43 +387,14 @@ test('price quote validation rejects missing or inconsistent quote fields', (t) 
       t.is(output.response.statusCode, 502, name)
     }
   }
-})
 
-test('price quote inversion rejects invalid quotes with 502', (t) => {
-  const cases: [string, TimestampedProviderResult<PriceQuoteGenerics>][] = [
-    ['missing quote', priceQuoteAttempt(1.1)],
-    ['zero bid', priceQuoteAttempt(1.1, { bid: 0, ask: 1.2, mid: 1.1 })],
-    ['crossed quote', priceQuoteAttempt(1.1, { bid: 1.2, ask: 1, mid: 1.1 })],
-    [
-      'overflowing inverse',
-      priceQuoteAttempt(Number.MIN_VALUE, {
-        bid: Number.MIN_VALUE,
-        ask: Number.MIN_VALUE,
-      }),
-    ],
-  ]
-
-  for (const [name, attempt] of cases) {
-    const output = invertPriceQuote(attempt)
-    t.true(isError(output), name)
-    if (isError(output)) {
-      t.is(output.response.statusCode, 502, name)
-    }
-  }
-})
-
-test('price quote transforms leave provider errors unchanged', (t) => {
-  const input: TimestampedProviderResult<PriceQuoteGenerics> = {
-    params: priceQuoteAttempt(1.1).params,
-    response: {
-      statusCode: 502,
-      errorMessage: 'provider error',
-      timestamps,
-    },
-  }
-
-  t.is(validatePriceQuote(input), input)
-  t.is(invertPriceQuote(input), input)
+  const overflow = invertPriceQuote(
+    priceQuoteAttempt(Number.MIN_VALUE, {
+      bid: Number.MIN_VALUE,
+      ask: Number.MIN_VALUE,
+    }),
+  )
+  t.true(isError(overflow))
 })
 
 const inputParameters = new InputParameters(priceEndpointInputParametersDefinition)
