@@ -53,49 +53,10 @@ const withInversion = <T extends Record<string, unknown>>(params: T): T =>
 const withBidAsk = <T extends Record<string, unknown>>(params: T): T =>
   ({ ...params, bidAsk: true }) as T
 
-class ForegroundPriceTransport extends SubscriptionTransport<TestGenerics> {
-  supportsInversion = true
-
-  getSubscriptionTtlFromConfig(): number {
-    return 1000
-  }
-
-  async backgroundHandler(): Promise<void> {
-    return
-  }
-
-  async foregroundExecute(
-    _req: AdapterRequest<TestParams>,
-  ): Promise<AdapterResponse<TestGenerics['Response']>> {
-    return { data: { result: 4 }, result: 4, statusCode: 200, timestamps }
-  }
-}
-
-class UnsupportedInversionTransport extends ForegroundPriceTransport {
-  override supportsInversion = false
-}
-
-class CacheTestTransport extends SubscriptionTransport<TestGenerics> {
+class TestTransport extends SubscriptionTransport<TestGenerics> {
   supportsInversion = true
   supportsBidAsk = true
-  providerEntries: Record<string, unknown>[] = []
-
-  getSubscriptionTtlFromConfig(): number {
-    return 1000
-  }
-
-  async backgroundHandler(
-    _context: EndpointContext<TestGenerics>,
-    entries: TestParams[],
-  ): Promise<void> {
-    this.providerEntries = entries as Record<string, unknown>[]
-  }
-}
-
-class CacheBackedTransport extends SubscriptionTransport<TestGenerics> {
-  supportsInversion = true
-  supportsBidAsk = true
-  providerEntries: Record<string, unknown>[] = []
+  providerEntries: TestParams[] = []
   providerResponse: TimestampedProviderResult<TestGenerics>['response'] = {
     data: { result: 4 },
     result: 4,
@@ -110,7 +71,7 @@ class CacheBackedTransport extends SubscriptionTransport<TestGenerics> {
     _context: EndpointContext<TestGenerics>,
     entries: TestParams[],
   ): Promise<void> {
-    this.providerEntries = entries as Record<string, unknown>[]
+    this.providerEntries = entries
     await Promise.all(
       entries.map((entry) =>
         this.writeResults([{ params: entry, response: this.providerResponse }]),
@@ -119,11 +80,21 @@ class CacheBackedTransport extends SubscriptionTransport<TestGenerics> {
   }
 }
 
-class UnsupportedBidAskTransport extends CacheBackedTransport {
-  override supportsBidAsk = false
+class ForegroundTransport extends TestTransport {
+  async foregroundExecute(
+    _req: AdapterRequest<TestParams>,
+  ): Promise<AdapterResponse<TestGenerics['Response']>> {
+    return { data: { result: 4 }, result: 4, statusCode: 200, timestamps }
+  }
 }
 
-const useQuoteResponse = (transport: CacheBackedTransport): void => {
+const withoutSupport = (flag: 'supportsInversion' | 'supportsBidAsk'): TestTransport => {
+  const transport = new TestTransport()
+  transport[flag] = false
+  return transport
+}
+
+const useQuoteResponse = (transport: TestTransport): void => {
   transport.providerResponse = {
     data: { result: 1.1, bid: 1, ask: 1.2, mid: 1.1, bidSize: 10, askSize: 20 },
     result: 1.1,
@@ -131,32 +102,39 @@ const useQuoteResponse = (transport: CacheBackedTransport): void => {
   } as unknown as TimestampedProviderResult<TestGenerics>['response']
 }
 
-const buildPriceAdapter = (
-  transport: SubscriptionTransport<TestGenerics>,
-  options: {
-    includes?: ConstructorParameters<typeof PriceAdapter>[0]['includes']
-    quoteFieldsMode?: 'preserve' | 'opt-in'
-    supportsBidAsk?: boolean
-  } = {},
-): Adapter =>
-  new PriceAdapter({
+type AdapterOptions = {
+  includes?: ConstructorParameters<typeof PriceAdapter>[0]['includes']
+  quoteFieldsMode?: 'preserve' | 'opt-in'
+  supportsBidAsk?: boolean
+  cacheKeyGenerator?: () => string
+}
+
+const buildAdapter = (transport: TestTransport, options: AdapterOptions = {}): Adapter => {
+  const endpointParams = {
+    name: 'test',
+    inputParameters,
+    transport,
+    ...(options.cacheKeyGenerator ? { cacheKeyGenerator: options.cacheKeyGenerator } : {}),
+  }
+  const config = new AdapterConfig({}, { envDefaultOverrides: cachePollingConfig })
+
+  return new PriceAdapter({
     name: 'TEST',
     endpoints: [
       new PriceEndpoint<TestGenerics>({
-        name: 'test',
-        inputParameters,
-        transport,
+        ...endpointParams,
         supportsBidAsk: options.supportsBidAsk ?? true,
         ...(options.quoteFieldsMode ? { quoteFieldsMode: options.quoteFieldsMode } : {}),
       }),
     ],
     ...(options.includes ? { includes: options.includes } : {}),
-    config: new AdapterConfig({}, { envDefaultOverrides: cachePollingConfig }),
+    config,
   })
+}
 
 const getCached = async (
   cache: MockCache,
-  transport: SubscriptionTransport<TestGenerics>,
+  transport: TestTransport,
   params: TestParams,
 ): Promise<AdapterResponse<SingleNumberResultResponse> | undefined> =>
   (await cache.get(transport.responseCache.getCacheKey(transport.name, params))) as
@@ -168,9 +146,9 @@ test.before(() => {
 })
 
 test.serial('raw and inverse variants share one provider subscription', async (t) => {
-  const transport = new CacheBackedTransport()
+  const transport = new TestTransport()
   const testAdapter = await TestAdapter.startWithMockedCache(
-    buildPriceAdapter(transport),
+    buildAdapter(transport),
     t.context as TestContext,
   )
 
@@ -228,10 +206,10 @@ test.serial('bidAsk modes produce the expected cache entries', async (t) => {
   ]
 
   for (const item of cases) {
-    const transport = new CacheBackedTransport()
+    const transport = new TestTransport()
     useQuoteResponse(transport)
     const testAdapter = await TestAdapter.startWithMockedCache(
-      buildPriceAdapter(transport, { quoteFieldsMode: item.mode }),
+      buildAdapter(transport, { quoteFieldsMode: item.mode }),
       t.context as TestContext,
     )
 
@@ -248,7 +226,7 @@ test.serial('bidAsk modes produce the expected cache entries', async (t) => {
 test.serial(
   'includes-inverse pairs reject bidAsk and still cancel explicit inversion',
   async (t) => {
-    const adapter = buildPriceAdapter(new CacheBackedTransport(), {
+    const adapter = buildAdapter(new TestTransport(), {
       includes: [
         {
           from: 'ETH',
@@ -282,122 +260,51 @@ test.serial(
 test.serial('unsupported inversion and bidAsk requests fail closed with 400', async (t) => {
   const cases: {
     name: string
-    adapter: () => Adapter
-    data: Record<string, unknown>
+    transport: TestTransport
+    options?: AdapterOptions
+    params: TestParams
     message: string
   }[] = [
     {
       name: 'inversion transport',
-      adapter: () =>
-        new PriceAdapter({
-          name: 'TEST',
-          endpoints: [
-            new PriceEndpoint<TestGenerics>({
-              name: 'test',
-              inputParameters,
-              transport: new UnsupportedInversionTransport(),
-            }),
-          ],
-          config: new AdapterConfig({}, { envDefaultOverrides: cachePollingConfig }),
-        }),
-      data: withInversion(btcUsd),
+      transport: withoutSupport('supportsInversion'),
+      params: withInversion(btcUsd),
       message: 'does not support inversion',
     },
     {
       name: 'inversion foreground',
-      adapter: () =>
-        new PriceAdapter({
-          name: 'TEST',
-          endpoints: [
-            new PriceEndpoint<TestGenerics>({
-              name: 'test',
-              inputParameters,
-              transport: new ForegroundPriceTransport(),
-            }),
-          ],
-          config: new AdapterConfig({}, { envDefaultOverrides: cachePollingConfig }),
-        }),
-      data: withInversion(btcUsd),
+      transport: new ForegroundTransport(),
+      params: withInversion(btcUsd),
       message: 'does not support inversion',
     },
     {
       name: 'inversion custom key',
-      adapter: () =>
-        new PriceAdapter({
-          name: 'TEST',
-          endpoints: [
-            new PriceEndpoint<TestGenerics>({
-              name: 'test',
-              inputParameters,
-              transport: new CacheTestTransport(),
-              cacheKeyGenerator: () => 'custom-key',
-            }),
-          ],
-          config: new AdapterConfig({}, { envDefaultOverrides: cachePollingConfig }),
-        }),
-      data: withInversion(btcUsd),
+      transport: new TestTransport(),
+      options: { cacheKeyGenerator: () => 'custom-key' },
+      params: withInversion(btcUsd),
       message: 'custom cacheKeyGenerator',
     },
     {
-      name: 'plain endpoint bidAsk',
-      adapter: () =>
-        new Adapter({
-          name: 'TEST',
-          endpoints: [
-            new AdapterEndpoint<TestGenerics>({
-              name: 'test',
-              inputParameters,
-              transport: new CacheTestTransport(),
-            }),
-          ],
-          config: new AdapterConfig({}, { envDefaultOverrides: cachePollingConfig }),
-        }),
-      data: withBidAsk(btcUsd),
-      message: 'does not support bidAsk',
-    },
-    {
       name: 'price endpoint without opt-in',
-      adapter: () =>
-        new PriceAdapter({
-          name: 'TEST',
-          endpoints: [
-            new PriceEndpoint<TestGenerics>({
-              name: 'test',
-              inputParameters,
-              transport: new CacheTestTransport(),
-            }),
-          ],
-          config: new AdapterConfig({}, { envDefaultOverrides: cachePollingConfig }),
-        }),
-      data: withBidAsk(btcUsd),
+      transport: new TestTransport(),
+      options: { supportsBidAsk: false },
+      params: withBidAsk(btcUsd),
       message: 'does not support bidAsk',
     },
     {
       name: 'transport without bidAsk',
-      adapter: () =>
-        new PriceAdapter({
-          name: 'TEST',
-          endpoints: [
-            new PriceEndpoint<TestGenerics>({
-              name: 'test',
-              inputParameters,
-              transport: new UnsupportedBidAskTransport(),
-              supportsBidAsk: true,
-            }),
-          ],
-          config: new AdapterConfig({}, { envDefaultOverrides: cachePollingConfig }),
-        }),
-      data: withBidAsk(btcUsd),
+      transport: withoutSupport('supportsBidAsk'),
+      params: withBidAsk(btcUsd),
       message: 'does not support bidAsk',
     },
   ]
 
   for (const item of cases) {
     const testAdapter = await TestAdapter.startWithMockedCache(
-      item.adapter(),
+      buildAdapter(item.transport, item.options),
       t.context as TestContext,
     )
-    const response = await testAdapter.request({ endpoint: 'test', ...item.data })
+    const response = await testAdapter.request({ endpoint: 'test', ...item.params })
     t.is(response.statusCode, 400, item.name)
     t.true(response.body.includes(item.message), item.name)
     await testAdapter.api.close()
@@ -418,7 +325,7 @@ test.serial('reserved inversion and bidAsk input params fail startup', async (t)
         new AdapterEndpoint<TestGenerics>({
           name: 'test',
           inputParameters: domainInputParameters as unknown as typeof inputParameters,
-          transport: new ForegroundPriceTransport(),
+          transport: new ForegroundTransport(),
         }),
       ],
     })

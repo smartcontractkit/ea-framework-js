@@ -72,10 +72,6 @@ const createAdapter = (
   ) => Promise<void> | void,
   pongHandler?: (connection: WebSocket, data: Buffer) => void,
   buildersOverride?: WebSocketTransportConfig<WebSocketTypes>['builders'],
-  endpointFactory?: (
-    transport: WebSocketTransport<WebSocketTypes>,
-  ) => AdapterEndpoint<WebSocketTypes>,
-  // eslint-disable-next-line max-params
 ): Adapter => {
   const websocketTransport = new WebSocketTransport<WebSocketTypes>({
     url: () => ENDPOINT_URL,
@@ -119,13 +115,11 @@ const createAdapter = (
     },
   })
 
-  const webSocketEndpoint =
-    endpointFactory?.(websocketTransport) ??
-    new AdapterEndpoint({
-      name: 'TEST',
-      transport: websocketTransport,
-      inputParameters,
-    })
+  const webSocketEndpoint = new AdapterEndpoint({
+    name: 'TEST',
+    transport: websocketTransport,
+    inputParameters,
+  })
 
   const config = new AdapterConfig(
     {},

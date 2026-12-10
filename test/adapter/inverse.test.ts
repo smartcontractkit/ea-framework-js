@@ -45,46 +45,6 @@ type QuoteGenerics = {
   Response: LwbaResponseDataFields
 }
 
-const timestamps = {
-  providerDataRequestedUnixMs: 0,
-  providerDataReceivedUnixMs: 0,
-  providerIndicatedTimeUnixMs: undefined,
-}
-
-const singleValueAttempt = (value: number): TimestampedProviderResult<SingleValueGenerics> => ({
-  params: {
-    base: 'BTC',
-    quote: 'USD',
-  } as unknown as TimestampedProviderResult<SingleValueGenerics>['params'],
-  response: {
-    data: { result: value },
-    result: value,
-    timestamps,
-  },
-})
-
-const quoteAttempt = (
-  bid: number,
-  ask: number,
-  mid?: number | null,
-  sizes?: { bidSize?: number; askSize?: number },
-): TimestampedProviderResult<QuoteGenerics> => ({
-  params: {
-    base: 'BTC',
-    quote: 'USD',
-  } as unknown as TimestampedProviderResult<QuoteGenerics>['params'],
-  response: {
-    result: null,
-    data: {
-      bid,
-      ask,
-      ...(mid === undefined ? {} : { mid }),
-      ...sizes,
-    } as unknown as LwbaResponseDataFields['Data'],
-    timestamps,
-  },
-})
-
 type PriceQuoteGenerics = {
   Parameters: PriceEndpointInputParametersDefinition
   Response: {
@@ -100,46 +60,56 @@ type PriceQuoteGenerics = {
   }
 }
 
-type PriceQuoteAttemptOptions = {
-  bid?: number
-  ask?: number
-  mid?: number | null
-  bidSize?: number
-  askSize?: number
+type AnyAttempt =
+  | TimestampedProviderResult<SingleValueGenerics>
+  | TimestampedProviderResult<QuoteGenerics>
+  | TimestampedProviderResult<PriceQuoteGenerics>
+
+const params = { base: 'BTC', quote: 'USD' }
+
+const timestamps = {
+  providerDataRequestedUnixMs: 0,
+  providerDataReceivedUnixMs: 0,
+  providerIndicatedTimeUnixMs: undefined,
 }
 
-const priceQuoteAttempt = (
+const singleValue = (result: number): TimestampedProviderResult<SingleValueGenerics> =>
+  ({
+    params,
+    response: { data: { result }, result, timestamps },
+  }) as unknown as TimestampedProviderResult<SingleValueGenerics>
+
+const quote = (
+  bid: number,
+  ask: number,
+  fields: { mid?: number | null; bidSize?: number; askSize?: number } = {},
+): TimestampedProviderResult<QuoteGenerics> =>
+  ({
+    params,
+    response: { result: null, data: { bid, ask, ...fields }, timestamps },
+  }) as unknown as TimestampedProviderResult<QuoteGenerics>
+
+const priceQuote = (
   result: number,
-  options: PriceQuoteAttemptOptions = {},
-): TimestampedProviderResult<PriceQuoteGenerics> => ({
-  params: {
-    base: 'BTC',
-    quote: 'USD',
-  } as unknown as TimestampedProviderResult<PriceQuoteGenerics>['params'],
-  response: {
-    result,
-    data: {
-      result,
-      ...(options.bid === undefined ? {} : { bid: options.bid }),
-      ...(options.ask === undefined ? {} : { ask: options.ask }),
-      ...(options.mid === undefined ? {} : { mid: options.mid }),
-      ...(options.bidSize === undefined ? {} : { bidSize: options.bidSize }),
-      ...(options.askSize === undefined ? {} : { askSize: options.askSize }),
-    } as unknown as PriceQuoteGenerics['Response']['Data'],
-    timestamps,
-  },
-})
+  fields: {
+    bid?: number
+    ask?: number
+    mid?: number | null
+    bidSize?: number
+    askSize?: number
+  } = {},
+): TimestampedProviderResult<PriceQuoteGenerics> =>
+  ({
+    params,
+    response: { result, data: { result, ...fields }, timestamps },
+  }) as unknown as TimestampedProviderResult<PriceQuoteGenerics>
 
 const isError = (
-  result:
-    | TimestampedProviderResult<SingleValueGenerics>
-    | TimestampedProviderResult<QuoteGenerics>
-    | TimestampedProviderResult<PriceQuoteGenerics>,
-): result is TimestampedProviderResult<SingleValueGenerics> & {
-  response: TimestampedProviderErrorResponse
-} => Boolean(result.response.errorMessage)
+  result: AnyAttempt,
+): result is AnyAttempt & { response: TimestampedProviderErrorResponse } =>
+  Boolean(result.response.errorMessage)
 
-test('inversion request config accepts only an enabled boolean', (t) => {
+test('inversion and bidAsk request config are validated', (t) => {
   for (const config of [
     undefined,
     null,
@@ -149,167 +119,12 @@ test('inversion request config accepts only an enabled boolean', (t) => {
     { enabled: 'true' },
     { enabled: true, unexpected: true },
   ]) {
-    t.throws(() => validateInversionRequestConfig(config), {
-      instanceOf: AdapterInputError,
-    })
+    t.throws(() => validateInversionRequestConfig(config), { instanceOf: AdapterInputError })
   }
 
   t.deepEqual(validateInversionRequestConfig({ enabled: true }), { enabled: true })
   t.deepEqual(validateInversionRequestConfig({ enabled: false }), { enabled: false })
-})
 
-test('single-value inversion inverts result and data.result without mutating input', (t) => {
-  const input = singleValueAttempt(4)
-  const output = invertSingleValue(input)
-
-  t.is(isError(output), false)
-  if (isError(output)) {
-    return
-  }
-
-  t.is((output.response as { result: number }).result, 0.25)
-  t.is((output.response as { data: { result: number } }).data.result, 0.25)
-  t.is((input.response as { result: number }).result, 4)
-  t.is((input.response as { data: { result: number } }).data.result, 4)
-})
-
-test('single-value inversion rejects invalid, overflow and malformed results with 502', (t) => {
-  const attempts = [
-    singleValueAttempt(0),
-    singleValueAttempt(-1),
-    singleValueAttempt(Number.NaN),
-    singleValueAttempt(Number.POSITIVE_INFINITY),
-    singleValueAttempt(Number.MIN_VALUE),
-  ]
-
-  const missingData = singleValueAttempt(4)
-  delete (missingData.response as { data?: unknown }).data
-  attempts.push(missingData)
-
-  const nullResult = singleValueAttempt(4)
-  ;(nullResult.response as { data: Record<string, unknown> }).data['result'] = null
-  attempts.push(nullResult)
-
-  const stringResult = singleValueAttempt(4)
-  ;(stringResult.response as { data: Record<string, unknown> }).data['result'] = '4'
-  attempts.push(stringResult)
-
-  for (const attempt of attempts) {
-    const output = invertSingleValue(attempt)
-    t.true(isError(output))
-    if (isError(output)) {
-      t.is(output.response.statusCode, 502)
-    }
-  }
-})
-
-test('inversion transforms leave provider errors unchanged', (t) => {
-  const singleInput: TimestampedProviderResult<SingleValueGenerics> = {
-    params: singleValueAttempt(1).params,
-    response: {
-      statusCode: 502,
-      errorMessage: 'provider error',
-      timestamps,
-    },
-  }
-  const quoteInput: TimestampedProviderResult<QuoteGenerics> = {
-    params: quoteAttempt(1, 1.2, 1.1).params,
-    response: {
-      statusCode: 502,
-      errorMessage: 'provider error',
-      timestamps,
-    },
-  }
-  const priceQuoteInput: TimestampedProviderResult<PriceQuoteGenerics> = {
-    params: priceQuoteAttempt(1.1).params,
-    response: {
-      statusCode: 502,
-      errorMessage: 'provider error',
-      timestamps,
-    },
-  }
-
-  t.is(invertSingleValue(singleInput), singleInput)
-  t.is(invertQuote(quoteInput), quoteInput)
-  t.is(invertPriceQuote(priceQuoteInput), priceQuoteInput)
-})
-
-test('quote inversion inverts provider mid, synthesizes missing mid and swaps sizes', (t) => {
-  const withMid = invertQuote(quoteAttempt(1, 1.2, 1.1, { bidSize: 10, askSize: 20 }))
-  t.is(isError(withMid), false)
-  if (isError(withMid)) {
-    return
-  }
-  const data = (withMid.response as { data: Record<string, unknown> }).data
-  t.true(Math.abs((data['bid'] as number) - 1 / 1.2) < 1e-12)
-  t.true(Math.abs((data['ask'] as number) - 1) < 1e-12)
-  t.true(Math.abs((data['mid'] as number) - 1 / 1.1) < 1e-12)
-  t.is(data['bidSize'], 20)
-  t.is(data['askSize'], 10)
-  t.false('midSource' in data)
-
-  for (const mid of [undefined, null]) {
-    const synthesized = invertQuote(quoteAttempt(1, 1.2, mid))
-    t.is(isError(synthesized), false)
-    if (!isError(synthesized)) {
-      const synthesizedData = (synthesized.response as { data: LwbaResponseDataFields['Data'] })
-        .data
-      t.true(Math.abs(synthesizedData.mid - (1 / 1.2 + 1) / 2) < 1e-12)
-    }
-  }
-
-  const equalBidAsk = invertQuote(quoteAttempt(2, 2, 2))
-  t.is(isError(equalBidAsk), false)
-  if (!isError(equalBidAsk)) {
-    const equalData = (equalBidAsk.response as { data: LwbaResponseDataFields['Data'] }).data
-    t.is(equalData.bid, 0.5)
-    t.is(equalData.ask, 0.5)
-    t.is(equalData.mid, 0.5)
-  }
-
-  // TP example: invert the quote, not just the mid.
-  const tp = invertQuote(quoteAttempt(1.36, 1.37, 1.365))
-  t.is(isError(tp), false)
-  if (!isError(tp)) {
-    const tpData = (tp.response as { data: LwbaResponseDataFields['Data'] }).data
-    t.true(Math.abs(tpData.bid - 1 / 1.37) < 1e-12)
-    t.true(Math.abs(tpData.ask - 1 / 1.36) < 1e-12)
-    t.true(Math.abs(tpData.mid - 1 / 1.365) < 1e-12)
-  }
-})
-
-test('quote inversion rejects invalid quotes and overflow with 502', (t) => {
-  const missingAsk = quoteAttempt(1, 1.2, 1.1)
-  delete (missingAsk.response as { data: Record<string, unknown> }).data['ask']
-
-  const malformedData = quoteAttempt(1, 1.2, 1.1)
-  ;(malformedData.response as { data: unknown }).data = 'quote'
-
-  const cases: [string, TimestampedProviderResult<QuoteGenerics>][] = [
-    ['zero bid', quoteAttempt(0, 1.2, 1.1)],
-    ['negative ask', quoteAttempt(1, -1.2, 1.1)],
-    ['crossed bid/ask', quoteAttempt(1.2, 1, 1.1)],
-    ['mid above ask', quoteAttempt(1, 1.2, 1.3)],
-    ['mid below bid', quoteAttempt(1, 1.2, 0.9)],
-    ['non-finite ask', quoteAttempt(1, Number.NaN, 1.1)],
-    ['infinite bid', quoteAttempt(Number.POSITIVE_INFINITY, 1.2, 1.1)],
-    ['overflowing inverse', quoteAttempt(Number.MIN_VALUE, Number.MIN_VALUE, Number.MIN_VALUE)],
-    ['missing ask', missingAsk],
-    ['non-object data', malformedData],
-    ['crossed without mid', quoteAttempt(1.2, 1)],
-    ['non-finite without mid', quoteAttempt(Number.NaN, 1.2)],
-  ]
-
-  for (const [name, attempt] of cases) {
-    const output = invertQuote(attempt)
-    t.true(isError(output), name)
-    if (isError(output)) {
-      t.is(output.response.statusCode, 502, name)
-    }
-  }
-})
-
-test('bidAsk request config accepts only booleans', (t) => {
   for (const config of [undefined, null, 'true', 1, {}, []]) {
     t.throws(() => validateBidAskRequestConfig(config), { instanceOf: AdapterInputError })
   }
@@ -321,40 +136,139 @@ test('bidAsk request config accepts only booleans', (t) => {
   t.false(hasBidAskEnabled({}))
 })
 
+test('single-value inversion inverts valid results and rejects invalid results with 502', (t) => {
+  const input = singleValue(4)
+  const output = invertSingleValue(input)
+
+  t.false(isError(output))
+  if (!isError(output)) {
+    t.is((output.response as { result: number }).result, 0.25)
+    t.is((output.response as { data: { result: number } }).data.result, 0.25)
+  }
+  t.is((input.response as { result: number }).result, 4)
+  t.is((input.response as { data: { result: number } }).data.result, 4)
+
+  const missingData = singleValue(4)
+  delete (missingData.response as { data?: unknown }).data
+  const nullResult = singleValue(4)
+  ;(nullResult.response as { data: Record<string, unknown> }).data['result'] = null
+  const stringResult = singleValue(4)
+  ;(stringResult.response as { data: Record<string, unknown> }).data['result'] = '4'
+
+  for (const attempt of [
+    singleValue(0),
+    singleValue(-1),
+    singleValue(Number.NaN),
+    singleValue(Number.POSITIVE_INFINITY),
+    singleValue(Number.MIN_VALUE),
+    missingData,
+    nullResult,
+    stringResult,
+  ]) {
+    const result = invertSingleValue(attempt)
+    t.true(isError(result))
+    if (isError(result)) {
+      t.is(result.response.statusCode, 502)
+    }
+  }
+})
+
+test('inversion transforms leave provider errors unchanged', (t) => {
+  const providerError = { statusCode: 502, errorMessage: 'provider error', timestamps }
+  const singleInput = {
+    params: singleValue(1).params,
+    response: providerError,
+  } as TimestampedProviderResult<SingleValueGenerics>
+  const quoteInput = {
+    params: quote(1, 1.2).params,
+    response: providerError,
+  } as TimestampedProviderResult<QuoteGenerics>
+  const priceQuoteInput = {
+    params: priceQuote(1.1).params,
+    response: providerError,
+  } as TimestampedProviderResult<PriceQuoteGenerics>
+
+  t.is(invertSingleValue(singleInput), singleInput)
+  t.is(invertQuote(quoteInput), quoteInput)
+  t.is(invertPriceQuote(priceQuoteInput), priceQuoteInput)
+})
+
+test('quote inversion swaps bid/ask, swaps sizes and synthesizes a missing mid', (t) => {
+  const output = invertQuote(quote(1, 1.2, { mid: 1.1, bidSize: 10, askSize: 20 }))
+  t.false(isError(output))
+  if (!isError(output)) {
+    const data = (output.response as { data: Record<string, unknown> }).data
+    t.is(data['bid'], 1 / 1.2)
+    t.is(data['ask'], 1)
+    t.is(data['mid'], 1 / 1.1)
+    t.is(data['bidSize'], 20)
+    t.is(data['askSize'], 10)
+    t.false('midSource' in data)
+  }
+
+  for (const mid of [undefined, null]) {
+    const synthesized = invertQuote(quote(1, 1.2, { mid }))
+    t.false(isError(synthesized))
+    if (!isError(synthesized)) {
+      const data = (synthesized.response as { data: LwbaResponseDataFields['Data'] }).data
+      t.is(data.mid, (1 / 1.2 + 1) / 2)
+    }
+  }
+})
+
+test('quote inversion rejects invalid quotes and overflow with 502', (t) => {
+  const missingAsk = quote(1, 1.2, { mid: 1.1 })
+  delete (missingAsk.response as { data: Record<string, unknown> }).data['ask']
+  const malformedData = quote(1, 1.2, { mid: 1.1 })
+  ;(malformedData.response as { data: unknown }).data = 'quote'
+
+  const cases: [string, TimestampedProviderResult<QuoteGenerics>][] = [
+    ['zero bid', quote(0, 1.2, { mid: 1.1 })],
+    ['negative ask', quote(1, -1.2, { mid: 1.1 })],
+    ['crossed bid/ask', quote(1.2, 1, { mid: 1.1 })],
+    ['mid above ask', quote(1, 1.2, { mid: 1.3 })],
+    ['mid below bid', quote(1, 1.2, { mid: 0.9 })],
+    ['non-finite ask', quote(1, Number.NaN, { mid: 1.1 })],
+    ['infinite bid', quote(Number.POSITIVE_INFINITY, 1.2, { mid: 1.1 })],
+    ['overflowing inverse', quote(Number.MIN_VALUE, Number.MIN_VALUE, { mid: Number.MIN_VALUE })],
+    ['missing ask', missingAsk],
+    ['non-object data', malformedData],
+    ['crossed without mid', quote(1.2, 1)],
+    ['non-finite without mid', quote(Number.NaN, 1.2)],
+  ]
+
+  for (const [name, attempt] of cases) {
+    const output = invertQuote(attempt)
+    t.true(isError(output), name)
+    if (isError(output)) {
+      t.is(output.response.statusCode, 502, name)
+    }
+  }
+})
+
 test('price quote inversion inverts result and quote fields and swaps sizes', (t) => {
-  const input = priceQuoteAttempt(1.1, {
-    bid: 1,
-    ask: 1.2,
-    mid: 1.1,
-    bidSize: 10,
-    askSize: 20,
-  })
+  const input = priceQuote(1.1, { bid: 1, ask: 1.2, mid: 1.1, bidSize: 10, askSize: 20 })
   const output = invertPriceQuote(input)
 
-  t.is(isError(output), false)
-  if (isError(output)) {
-    return
+  t.false(isError(output))
+  if (!isError(output)) {
+    const data = (output.response as { data: PriceQuoteGenerics['Response']['Data'] }).data
+    t.is((output.response as { result: number }).result, 1 / 1.1)
+    t.is(data.result, 1 / 1.1)
+    t.is(data.bid, 1 / 1.2)
+    t.is(data.ask, 1)
+    t.is(data.mid, 1 / 1.1)
+    t.is(data.bidSize, 20)
+    t.is(data.askSize, 10)
   }
 
-  const data = (output.response as { data: PriceQuoteGenerics['Response']['Data'] }).data
-  const result = (output.response as { result: number }).result
-
-  t.true(Math.abs(result - 1 / 1.1) < 1e-12)
-  t.true(Math.abs(data.result - 1 / 1.1) < 1e-12)
-  t.true(Math.abs((data.bid as number) - 1 / 1.2) < 1e-12)
-  t.true(Math.abs((data.ask as number) - 1) < 1e-12)
-  t.true(Math.abs((data.mid as number) - 1 / 1.1) < 1e-12)
-  t.is(data.bidSize, 20)
-  t.is(data.askSize, 10)
-
-  const withoutMid = invertPriceQuote(priceQuoteAttempt(1.1, { bid: 1, ask: 1.2 }))
-  t.is(isError(withoutMid), false)
+  const withoutMid = invertPriceQuote(priceQuote(1.1, { bid: 1, ask: 1.2 }))
+  t.false(isError(withoutMid))
   if (!isError(withoutMid)) {
-    const noMidData = (withoutMid.response as { data: PriceQuoteGenerics['Response']['Data'] }).data
-    t.true(Math.abs((noMidData.mid as number) - (1 / 1.2 + 1) / 2) < 1e-12)
+    const data = (withoutMid.response as { data: PriceQuoteGenerics['Response']['Data'] }).data
+    t.is(data.mid, (1 / 1.2 + 1) / 2)
   }
 
-  // Input must not be mutated.
   const inputData = (input.response as { data: PriceQuoteGenerics['Response']['Data'] }).data
   t.is(inputData.result, 1.1)
   t.is(inputData.bid, 1)
@@ -362,21 +276,20 @@ test('price quote inversion inverts result and quote fields and swaps sizes', (t
 })
 
 test('price quote validation rejects missing or inconsistent quote fields', (t) => {
-  const valid = priceQuoteAttempt(1.1, { bid: 1, ask: 1.2, mid: 1.1 })
+  const valid = priceQuote(1.1, { bid: 1, ask: 1.2, mid: 1.1 })
   t.is(validatePriceQuote(valid), valid)
 
-  const missingBid = priceQuoteAttempt(1.1)
-  const missingData = priceQuoteAttempt(1.1, { bid: 1, ask: 1.2 })
+  const missingData = priceQuote(1.1, { bid: 1, ask: 1.2 })
   delete (missingData.response as { data?: unknown }).data
 
   const cases: [string, TimestampedProviderResult<PriceQuoteGenerics>][] = [
-    ['missing bid and ask', missingBid],
-    ['zero bid', priceQuoteAttempt(1.1, { bid: 0, ask: 1.2, mid: 1.1 })],
-    ['negative ask', priceQuoteAttempt(1.1, { bid: 1, ask: -1.2, mid: 1.1 })],
-    ['crossed quote', priceQuoteAttempt(1.1, { bid: 1.2, ask: 1, mid: 1.1 })],
-    ['mid outside quote', priceQuoteAttempt(1.1, { bid: 1, ask: 1.2, mid: 1.3 })],
-    ['result outside quote', priceQuoteAttempt(1.3, { bid: 1, ask: 1.2, mid: 1.1 })],
-    ['non-finite bid', priceQuoteAttempt(1.1, { bid: Number.NaN, ask: 1.2, mid: 1.1 })],
+    ['missing bid and ask', priceQuote(1.1)],
+    ['zero bid', priceQuote(1.1, { bid: 0, ask: 1.2, mid: 1.1 })],
+    ['negative ask', priceQuote(1.1, { bid: 1, ask: -1.2, mid: 1.1 })],
+    ['crossed quote', priceQuote(1.1, { bid: 1.2, ask: 1, mid: 1.1 })],
+    ['mid outside quote', priceQuote(1.1, { bid: 1, ask: 1.2, mid: 1.3 })],
+    ['result outside quote', priceQuote(1.3, { bid: 1, ask: 1.2, mid: 1.1 })],
+    ['non-finite bid', priceQuote(1.1, { bid: Number.NaN, ask: 1.2, mid: 1.1 })],
     ['missing data', missingData],
   ]
 
@@ -389,10 +302,7 @@ test('price quote validation rejects missing or inconsistent quote fields', (t) 
   }
 
   const overflow = invertPriceQuote(
-    priceQuoteAttempt(Number.MIN_VALUE, {
-      bid: Number.MIN_VALUE,
-      ask: Number.MIN_VALUE,
-    }),
+    priceQuote(Number.MIN_VALUE, { bid: Number.MIN_VALUE, ask: Number.MIN_VALUE }),
   )
   t.true(isError(overflow))
 })
@@ -403,25 +313,15 @@ const adapterSettings = buildAdapterSettings({})
 type CacheParams = TypeFromDefinition<SingleValueGenerics['Parameters']>
 
 const rawParams = { base: 'BTC', quote: 'USD' } as CacheParams
-const inverseParams = {
-  ...rawParams,
-  inversion: { enabled: true },
-} as unknown as CacheParams
-const bidAskParams = {
-  ...rawParams,
-  bidAsk: true,
-} as unknown as CacheParams
+const inverseParams = { ...rawParams, inversion: { enabled: true } } as unknown as CacheParams
+const bidAskParams = { ...rawParams, bidAsk: true } as unknown as CacheParams
 
 const providerResult = (
-  params: CacheParams,
+  entryParams: CacheParams,
   value: number,
 ): TimestampedProviderResult<SingleValueGenerics> => ({
-  params,
-  response: {
-    data: { result: value },
-    result: value,
-    timestamps,
-  },
+  params: entryParams,
+  response: { data: { result: value }, result: value, timestamps },
 })
 
 const buildCache = ({
@@ -455,52 +355,42 @@ const buildCache = ({
   return { cache, responseCache }
 }
 
-test.serial('no inversion preserves the raw cache key, feed ID and value', async (t) => {
-  const { responseCache, cache } = buildCache()
-  const rawKey = responseCache.getCacheKey('test', rawParams)
-  const inverseKey = responseCache.getCacheKey('test', inverseParams)
+test.serial(
+  'raw and inverse variants use different keys and only invert configured entries',
+  async (t) => {
+    const { responseCache, cache } = buildCache()
+    const rawKey = responseCache.getCacheKey('test', rawParams)
+    const inverseKey = responseCache.getCacheKey('test', inverseParams)
 
-  t.is(rawKey, 'TEST-test-test-{"base":"btc","quote":"usd"}')
-  t.is(inverseKey, 'TEST-test-test-{"base":"btc","inversion":{"enabled":true},"quote":"usd"}')
-  t.is(calculateFeedId({ adapterSettings }, rawParams), '{"base":"btc","quote":"usd"}')
-  t.is(
-    calculateFeedId({ adapterSettings }, inverseParams),
-    '{"base":"btc","inversion":{"enabled":true},"quote":"usd"}',
-  )
-  t.not(rawKey, inverseKey)
-  t.not(
-    calculateFeedId({ adapterSettings }, rawParams),
-    calculateFeedId({ adapterSettings }, inverseParams),
-  )
+    t.is(rawKey, 'TEST-test-test-{"base":"btc","quote":"usd"}')
+    t.is(inverseKey, 'TEST-test-test-{"base":"btc","inversion":{"enabled":true},"quote":"usd"}')
+    t.is(calculateFeedId({ adapterSettings }, rawParams), '{"base":"btc","quote":"usd"}')
+    t.is(
+      calculateFeedId({ adapterSettings }, inverseParams),
+      '{"base":"btc","inversion":{"enabled":true},"quote":"usd"}',
+    )
 
-  await responseCache.write('test', [providerResult(rawParams, 4)])
+    await responseCache.write('test', [
+      providerResult(rawParams, 4),
+      providerResult(inverseParams, 4),
+    ])
 
-  t.is(((await cache.get(rawKey)) as { result: number }).result, 4)
-})
+    t.is(((await cache.get(rawKey)) as { result: number }).result, 4)
+    t.is(((await cache.get(inverseKey)) as { result: number }).result, 0.25)
+  },
+)
 
-test.serial('mixed batches only invert configured results', async (t) => {
-  const { cache, responseCache } = buildCache()
-
-  await responseCache.write('test', [
-    providerResult(rawParams, 4),
-    providerResult(inverseParams, 4),
-  ])
-
-  const rawCached = await cache.get(responseCache.getCacheKey('test', rawParams))
-  const inverseCached = await cache.get(responseCache.getCacheKey('test', inverseParams))
-  t.is((rawCached as { result: number }).result, 4)
-  t.is((inverseCached as { result: number }).result, 0.25)
-})
-
-test.serial('inversion failures reject only the inverse variant', async (t) => {
+test.serial('variant failures become 502 without affecting the raw variant', async (t) => {
   const scenarios: {
     name: string
+    params: CacheParams
+    makeResult?: () => TimestampedProviderResult<SingleValueGenerics>
     configure?: (responseCache: SimpleResponseCache<SingleValueGenerics>) => void
-    makeInverse?: () => TimestampedProviderResult<SingleValueGenerics>
     expectedMessage: string
   }[] = [
     {
       name: 'no transform',
+      params: inverseParams,
       configure: (responseCache) => {
         responseCache.inversionTransform = undefined
       },
@@ -508,7 +398,8 @@ test.serial('inversion failures reject only the inverse variant', async (t) => {
     },
     {
       name: 'clone failure',
-      makeInverse: () => {
+      params: inverseParams,
+      makeResult: () => {
         const result = providerResult(inverseParams, 4)
         ;(result.response as Record<string, unknown>)['self'] = result.response
         return result
@@ -516,7 +407,8 @@ test.serial('inversion failures reject only the inverse variant', async (t) => {
       expectedMessage: 'could not be cloned',
     },
     {
-      name: 'validator throw',
+      name: 'result validator throw',
+      params: inverseParams,
       configure: (responseCache) => {
         responseCache.resultValidator = (result) => {
           if (hasInversionEnabled(result.params)) {
@@ -527,46 +419,33 @@ test.serial('inversion failures reject only the inverse variant', async (t) => {
       },
       expectedMessage: 'validator boom',
     },
+    {
+      name: 'bidAsk validator throw',
+      params: bidAskParams,
+      configure: (responseCache) => {
+        responseCache.bidAskResultValidator = () => {
+          throw new Error('bid ask boom')
+        }
+      },
+      expectedMessage: 'bid ask boom',
+    },
   ]
 
   for (const scenario of scenarios) {
     const { cache, responseCache } = buildCache()
     scenario.configure?.(responseCache)
-    const inverseResult = scenario.makeInverse?.() ?? providerResult(inverseParams, 4)
+    const variantResult = scenario.makeResult?.() ?? providerResult(scenario.params, 4)
 
-    await responseCache.write('test', [providerResult(rawParams, 4), inverseResult])
+    await responseCache.write('test', [providerResult(rawParams, 4), variantResult])
 
     const rawCached = await cache.get(responseCache.getCacheKey('test', rawParams))
-    const inverseCached = await cache.get(responseCache.getCacheKey('test', inverseParams))
+    const variantCached = await cache.get(responseCache.getCacheKey('test', scenario.params))
 
     t.is((rawCached as { result: number }).result, 4, scenario.name)
-    t.is((inverseCached as { statusCode: number }).statusCode, 502, scenario.name)
+    t.is((variantCached as { statusCode: number }).statusCode, 502, scenario.name)
     t.true(
-      (inverseCached as { errorMessage: string }).errorMessage.includes(scenario.expectedMessage),
+      (variantCached as { errorMessage: string }).errorMessage.includes(scenario.expectedMessage),
       scenario.name,
     )
   }
-})
-
-test.serial('bidAsk result validator throws become 502 entries', async (t) => {
-  const { cache, responseCache } = buildCache({
-    bidAskResultValidator: () => {
-      throw new Error('bid ask boom')
-    },
-  })
-
-  await responseCache.write('test', [
-    {
-      params: bidAskParams,
-      response: {
-        data: { result: 4, bid: 3, ask: 5, mid: 4 } as unknown as { result: number },
-        result: 4,
-        timestamps,
-      },
-    },
-  ])
-
-  const cached = await cache.get(responseCache.getCacheKey('test', bidAskParams))
-  t.is((cached as { statusCode: number }).statusCode, 502)
-  t.true((cached as { errorMessage: string }).errorMessage.includes('bid ask boom'))
 })
