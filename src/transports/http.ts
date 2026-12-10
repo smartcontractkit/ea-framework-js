@@ -107,6 +107,7 @@ export interface HttpTransportConfig<T extends HttpTransportGenerics> {
  */
 export class HttpTransport<T extends HttpTransportGenerics> extends SubscriptionTransport<T> {
   supportsInversion = true
+  supportsBidAsk = true
   // Flag used to track whether the warmer has moved from having no entries to having some and vice versa
   // Used for recording the cache warmer active metrics accurately
   WARMER_ACTIVE = false

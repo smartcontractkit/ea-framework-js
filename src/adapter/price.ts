@@ -13,7 +13,8 @@ import {
 } from '../validation/input-params'
 import { AdapterEndpoint } from './endpoint'
 import { Adapter, AdapterEndpointParams, AdapterParams } from './index'
-import { invertSingleValue } from './inverse'
+import { invertPriceQuote, invertSingleValue, validatePriceQuote } from './inverse'
+import { AdapterInputError } from '../validation/error'
 
 /**
  * Type for the base input parameter config that any [[PriceEndpoint]] must extend
@@ -85,6 +86,11 @@ export class PriceEndpoint<T extends PriceEndpointGenerics> extends AdapterEndpo
   constructor(params: AdapterEndpointParams<T>) {
     super(params)
     this.inversionTransform ??= invertSingleValue<T>
+    this.supportsBidAsk = params.supportsBidAsk ?? false
+    if (this.supportsBidAsk) {
+      this.bidAskInversionTransform ??= invertPriceQuote<T>
+      this.bidAskResultValidator ??= validatePriceQuote<T>
+    }
   }
 }
 
@@ -151,6 +157,16 @@ export class PriceAdapter<
           includesDetails?.endpoints === undefined ||
           includesDetails?.endpoints?.includes(req.requestContext.endpointName)
         ) {
+          if (includesDetails?.inverse && priceRequest.requestContext.requestBidAsk) {
+            throw new AdapterInputError({
+              statusCode: 400,
+              message:
+                `bidAsk is not supported for includes-inverse pair ` +
+                `${requestData.base}/${requestData.quote}; ` +
+                `use the provider-facing pair with inversion instead`,
+            })
+          }
+
           if (includesDetails) {
             requestData.base = includesDetails.from || requestData.base
             requestData.quote = includesDetails.to || requestData.quote

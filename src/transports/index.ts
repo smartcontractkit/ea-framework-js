@@ -58,6 +58,7 @@ export interface Transport<T extends TransportGenerics> {
   responseCache: ResponseCache<T>
 
   supportsInversion?: boolean
+  supportsBidAsk?: boolean
 
   /**
    * Initializes the transport in the Adapter context.

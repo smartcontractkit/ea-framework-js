@@ -3,8 +3,10 @@ import { FastifyError, FastifyReply, FastifyRequest, HookHandlerDoneFunction } f
 import { ReplyError as RedisError } from 'ioredis'
 import { Adapter, AdapterEndpoint, EndpointGenerics } from '../adapter'
 import {
+  BID_ASK_PARAM,
   INVERSION_PARAM,
   InversionRequestConfig,
+  validateBidAskRequestConfig,
   validateInversionRequestConfig,
 } from '../adapter/inverse'
 import { calculateCacheKey } from '../cache'
@@ -32,12 +34,8 @@ const getRequestInversionConfig = (
   endpoint: AdapterEndpoint<EndpointGenerics>,
   data: Record<string, unknown>,
 ): InversionRequestConfig | undefined => {
-  // Keep adapters that already use `inversion` as a domain param; startup warns.
-  const hasReservedDomainParam = endpoint.inputParameters.params.some((param) =>
-    param.aliases.includes(INVERSION_PARAM),
-  )
   const rawConfig = data[INVERSION_PARAM]
-  if (hasReservedDomainParam || rawConfig === undefined) {
+  if (rawConfig === undefined) {
     return undefined
   }
 
@@ -51,6 +49,25 @@ const getRequestInversionConfig = (
   return config
 }
 
+const getRequestBidAskConfig = (
+  endpoint: AdapterEndpoint<EndpointGenerics>,
+  data: Record<string, unknown>,
+): boolean | undefined => {
+  const rawConfig = data[BID_ASK_PARAM]
+  if (rawConfig === undefined) {
+    return undefined
+  }
+
+  const enabled = validateBidAskRequestConfig(rawConfig)
+  if (enabled && !endpoint.supportsBidAsk) {
+    throw new AdapterInputError({
+      statusCode: 400,
+      message: `Endpoint "${endpoint.name}" does not support bidAsk`,
+    })
+  }
+  return enabled
+}
+
 const assertInversionTransportSupported = (
   endpoint: AdapterEndpoint<EndpointGenerics>,
   transportName: string,
@@ -60,6 +77,29 @@ const assertInversionTransportSupported = (
     throw new AdapterInputError({
       statusCode: 400,
       message: `Transport "${transportName}" does not support inversion`,
+    })
+  }
+}
+
+const assertBidAskTransportSupported = (
+  endpoint: AdapterEndpoint<EndpointGenerics>,
+  transportName: string,
+): void => {
+  const transport = endpoint.transportRoutes.get(transportName)
+  if (!transport?.supportsBidAsk || transport.foregroundExecute) {
+    throw new AdapterInputError({
+      statusCode: 400,
+      message: `Transport "${transportName}" does not support bidAsk`,
+    })
+  }
+}
+
+/** Custom keys may not distinguish result-only and bid/ask variants. Fail closed. */
+const assertBidAskCacheKeySupported = (endpoint: AdapterEndpoint<EndpointGenerics>): void => {
+  if (endpoint.cacheKeyGenerator) {
+    throw new AdapterInputError({
+      statusCode: 400,
+      message: `Endpoint "${endpoint.name}" cannot use bidAsk with a custom cacheKeyGenerator: keys may not distinguish variants`,
     })
   }
 }
@@ -82,6 +122,13 @@ const attachInversion = (
     return
   }
   data[INVERSION_PARAM] = { enabled: true }
+}
+
+const attachBidAsk = (data: Record<string, unknown>, enabled: boolean | undefined): void => {
+  if (enabled !== true) {
+    return
+  }
+  data[BID_ASK_PARAM] = true
 }
 
 export const validatorMiddleware: AdapterMiddlewareBuilder =
@@ -127,6 +174,10 @@ export const validatorMiddleware: AdapterMiddlewareBuilder =
       endpoint,
       requestBody.data as Record<string, unknown>,
     )
+    const bidAskEnabled = getRequestBidAskConfig(
+      endpoint,
+      requestBody.data as Record<string, unknown>,
+    )
 
     // Validate the incoming data and normalize
     validateOverrides(requestBody.data)
@@ -137,6 +188,7 @@ export const validatorMiddleware: AdapterMiddlewareBuilder =
       data: validatedData,
       endpointName: endpoint.name,
       requestEndpointName: endpointParam,
+      requestBidAsk: bidAskEnabled === true,
     } as AdapterRequestContext<TypeFromDefinition<InputParametersDefinition>>
 
     // We do it afterwards so the custom routers can have a request with a requestContext fulfilled (sans transportName, ofc)
@@ -148,6 +200,11 @@ export const validatorMiddleware: AdapterMiddlewareBuilder =
     if (inversionConfig?.enabled) {
       assertInversionTransportSupported(endpoint, req.requestContext.transportName)
       assertInversionCacheKeySupported(endpoint)
+    }
+
+    if (bidAskEnabled === true) {
+      assertBidAskTransportSupported(endpoint, req.requestContext.transportName)
+      assertBidAskCacheKeySupported(endpoint)
     }
 
     // Custom input validation defined in the EA
@@ -164,6 +221,7 @@ export const validatorMiddleware: AdapterMiddlewareBuilder =
 
     // Attach after transforms so adapter transforms cannot drop or forward it to the provider.
     attachInversion(req.requestContext.data as Record<string, unknown>, inversionConfig)
+    attachBidAsk(req.requestContext.data as Record<string, unknown>, bidAskEnabled)
 
     if (
       adapter.config.settings.METRICS_ENABLED &&
@@ -171,13 +229,15 @@ export const validatorMiddleware: AdapterMiddlewareBuilder =
     ) {
       // Add metrics meta which includes feedId to the request
       // Perform after overrides to maintain consistent Feed IDs across the same adapter
-      // Use resolved data only when inversion was attached; otherwise keep the legacy source.
+      // Use resolved data only when a variant flag was attached; otherwise keep the legacy source.
       const metrics = getMetricsMeta(
         {
           inputParameters: endpoint.inputParameters,
           adapterSettings: adapter.config.settings,
         },
-        inversionConfig?.enabled ? req.requestContext.data : validatedData,
+        inversionConfig?.enabled || bidAskEnabled === true
+          ? req.requestContext.data
+          : validatedData,
       )
       req.requestContext = { ...req.requestContext, meta: { metrics } }
     }

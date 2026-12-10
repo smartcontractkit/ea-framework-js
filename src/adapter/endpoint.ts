@@ -11,7 +11,7 @@ import {
   getCanonicalAdapterName,
   canonicalizeAdapterNameKeys,
 } from '../util'
-import { INVERSION_PARAM, InversionTransform } from './inverse'
+import { BID_ASK_PARAM, INVERSION_PARAM, InversionTransform } from './inverse'
 import { InputParameters } from '../validation'
 import { AdapterError } from '../validation/error'
 import { TypeFromDefinition } from '../validation/input-params'
@@ -23,6 +23,7 @@ import {
   CustomOutputValidator,
   EndpointGenerics,
   EndpointRateLimitingConfig,
+  QuoteFieldsMode,
   RequestTransform,
 } from './types'
 
@@ -43,6 +44,17 @@ export class AdapterEndpoint<T extends EndpointGenerics> implements AdapterEndpo
   customInputValidation?: CustomInputValidator<T>
   customOutputValidation?: CustomOutputValidator | undefined
   inversionTransform?: InversionTransform<T>
+  bidAskInversionTransform?: InversionTransform<T>
+  supportsBidAsk?: boolean
+  quoteFieldsMode: QuoteFieldsMode
+
+  /**
+   * Optional validator that runs for requests that opted into bid/ask before inversion.
+   * Kept separate from resultValidator so legacy result-only behavior is unchanged.
+   */
+  protected bidAskResultValidator?: (
+    result: TimestampedProviderResult<T>,
+  ) => TimestampedProviderResult<T>
 
   /**
    * Optional validator that can be overridden by endpoint subclasses to validate or transform
@@ -88,6 +100,9 @@ export class AdapterEndpoint<T extends EndpointGenerics> implements AdapterEndpo
     this.customInputValidation = params.customInputValidation
     this.customOutputValidation = params.customOutputValidation
     this.overrides = params.overrides
+    this.bidAskInversionTransform = params.bidAskInversionTransform
+    this.supportsBidAsk = params.supportsBidAsk
+    this.quoteFieldsMode = params.quoteFieldsMode ?? 'preserve'
     this.requestTransforms = [this.symbolOverrider.bind(this), ...(params.requestTransforms || [])]
   }
 
@@ -106,9 +121,20 @@ export class AdapterEndpoint<T extends EndpointGenerics> implements AdapterEndpo
       param.aliases.includes(INVERSION_PARAM),
     )
     if (reservedParam) {
-      logger.warn(
-        `Endpoint "${this.name}" input param "${reservedParam.name}" uses reserved name/alias "${INVERSION_PARAM}". Inversion is disabled; rename the param to enable it.`,
-      )
+      throw new AdapterError({
+        statusCode: 500,
+        message: `Endpoint "${this.name}" input param "${reservedParam.name}" uses reserved name/alias "${INVERSION_PARAM}". Rename it; inversion is a framework-reserved request param.`,
+      })
+    }
+
+    const reservedBidAskParam = this.inputParameters.params.find((param) =>
+      param.aliases.includes(BID_ASK_PARAM),
+    )
+    if (reservedBidAskParam) {
+      throw new AdapterError({
+        statusCode: 500,
+        message: `Endpoint "${this.name}" input param "${reservedBidAskParam.name}" uses reserved name/alias "${BID_ASK_PARAM}". Rename it; bid/ask selection is a framework-reserved request param.`,
+      })
     }
 
     this.adapterName = adapterName
@@ -125,6 +151,13 @@ export class AdapterEndpoint<T extends EndpointGenerics> implements AdapterEndpo
     }
     if (this.inversionTransform) {
       responseCache.inversionTransform = this.inversionTransform
+    }
+    if (this.bidAskInversionTransform) {
+      responseCache.bidAskInversionTransform = this.bidAskInversionTransform
+    }
+    responseCache.quoteFieldsMode = this.quoteFieldsMode
+    if (this.bidAskResultValidator) {
+      responseCache.bidAskResultValidator = this.bidAskResultValidator.bind(this)
     }
 
     const transportDependencies = {

@@ -14,7 +14,7 @@ type LwbaData = {
   askSize?: unknown
 }
 
-const validateQuote = (bid: unknown, ask: unknown, mid: unknown): string | undefined => {
+export const validateQuote = (bid: unknown, ask: unknown, mid: unknown): string | undefined => {
   if (!isPositiveFinite(bid) || !isPositiveFinite(ask) || !isPositiveFinite(mid)) {
     return 'Inversion failed: bid, ask and mid must be finite positive numbers'
   }

@@ -42,6 +42,9 @@ export type AdapterRequestContext<T> = {
   /** Precalculated cache key used to get and set corresponding values from the cache and subscription sets */
   cacheKey: string
 
+  /** True when the request explicitly opts into bid/ask quote fields. */
+  requestBidAsk?: boolean
+
   /** Normalized and validated data coming from the request body */
   data: T
 
@@ -123,6 +126,7 @@ type CommonAdapterRequestParams = {
   transport?: string
   overrides?: Overrides
   inversion?: InversionRequestConfig
+  bidAsk?: boolean
 }
 export type ReservedInputParameterNames = keyof CommonAdapterRequestParams
 
