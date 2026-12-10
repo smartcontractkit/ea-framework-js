@@ -147,7 +147,7 @@ For an inverted forex feed, use the provider-facing pair and add inversion:
   - `preserve` (default): keep whatever the transport emitted. Matches EAs that already expose quote fields, such as ICE.
   - `opt-in`: strip quote fields unless the request has `bidAsk: true`. Use this for EAs where bid/ask are new, so existing result-only feeds stay byte-identical even when a bid/ask variant shares the same provider pair. Set it on the endpoint, e.g. `new ForexPriceEndpoint({ ..., quoteFieldsMode: 'opt-in' })`.
 - `bidAsk` is part of the cache key and feed ID, so result-only and bid/ask variants have distinct identities. Existing feeds without it are unchanged.
-- Custom transports must set `supportsBidAsk = true`; transports with `foregroundExecute` and composite transports return 400. A custom `cacheKeyGenerator` returns 400.
+- The endpoint must opt in with `supportsBidAsk: true`, and custom transports must set `supportsBidAsk = true`. Otherwise the request returns 400. Transports with `foregroundExecute` and composite transports return 400. A custom `cacheKeyGenerator` returns 400.
 
 ### Cache keys and feed IDs
 

@@ -212,6 +212,7 @@ const buildPriceAdapter = (
     includes?: ConstructorParameters<typeof PriceAdapter>[0]['includes']
     envDefaultOverrides?: Record<string, number>
     quoteFieldsMode?: 'preserve' | 'opt-in'
+    supportsBidAsk?: boolean
   } = {},
 ): Adapter =>
   new PriceAdapter({
@@ -221,6 +222,7 @@ const buildPriceAdapter = (
         name: 'test',
         inputParameters,
         transport,
+        supportsBidAsk: options.supportsBidAsk ?? true,
         ...(options.quoteFieldsMode ? { quoteFieldsMode: options.quoteFieldsMode } : {}),
       }),
     ],
@@ -920,6 +922,32 @@ test.serial('bidAsk on an endpoint without support is rejected with 400', async 
     name: 'TEST',
     endpoints: [
       new AdapterEndpoint<TestGenerics>({
+        name: 'test',
+        inputParameters,
+        transport,
+      }),
+    ],
+    config: new AdapterConfig({}, { envDefaultOverrides: cachePollingConfig }),
+  })
+  const testAdapter = await TestAdapter.startWithMockedCache(adapter, t.context as TestContext)
+
+  const response = await testAdapter.request({
+    endpoint: 'test',
+    base: 'BTC',
+    quote: 'USD',
+    bidAsk: true,
+  })
+
+  t.is(response.statusCode, 400)
+  t.true(response.json().error.message.includes('does not support bidAsk'))
+})
+
+test.serial('PriceEndpoint does not support bidAsk without opt-in', async (t) => {
+  const transport = new CacheTestTransport()
+  const adapter = new PriceAdapter({
+    name: 'TEST',
+    endpoints: [
+      new PriceEndpoint<TestGenerics>({
         name: 'test',
         inputParameters,
         transport,

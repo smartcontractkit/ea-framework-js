@@ -86,9 +86,11 @@ export class PriceEndpoint<T extends PriceEndpointGenerics> extends AdapterEndpo
   constructor(params: AdapterEndpointParams<T>) {
     super(params)
     this.inversionTransform ??= invertSingleValue<T>
-    this.bidAskInversionTransform ??= invertPriceQuote<T>
-    this.supportsBidAsk = true
-    this.bidAskResultValidator ??= validatePriceQuote<T>
+    this.supportsBidAsk = params.supportsBidAsk ?? false
+    if (this.supportsBidAsk) {
+      this.bidAskInversionTransform ??= invertPriceQuote<T>
+      this.bidAskResultValidator ??= validatePriceQuote<T>
+    }
   }
 }
 
