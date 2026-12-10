@@ -53,11 +53,22 @@ export abstract class StreamingTransport<
 
     const desiredSubsSet = new Set(desiredSubs.map((s) => JSON.stringify(s)))
     const localSubscriptionsSet = new Set(this.localSubscriptions.map((s) => JSON.stringify(s)))
+    const forceResubscribe = this.variantResolver.consumeBidAskDemandChange()
 
-    const subscriptions = {
-      desired: desiredSubs,
-      new: desiredSubs.filter((s) => !localSubscriptionsSet.has(JSON.stringify(s))),
-      stale: this.localSubscriptions.filter((s) => !desiredSubsSet.has(JSON.stringify(s))),
+    const subscriptions = forceResubscribe
+      ? {
+          desired: desiredSubs,
+          new: desiredSubs,
+          stale: this.localSubscriptions,
+        }
+      : {
+          desired: desiredSubs,
+          new: desiredSubs.filter((s) => !localSubscriptionsSet.has(JSON.stringify(s))),
+          stale: this.localSubscriptions.filter((s) => !desiredSubsSet.has(JSON.stringify(s))),
+        }
+
+    if (forceResubscribe) {
+      logger.debug('Bid/ask demand changed; forcing a full resubscribe')
     }
 
     logger.debug(

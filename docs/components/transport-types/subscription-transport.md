@@ -14,6 +14,8 @@ If the transport sets `supportsInversion = true` or `supportsBidAsk = true`, wri
 
 A transport that only extracts quote fields on demand can check `this.variantResolver.wantsBidAsk(entry)` in `backgroundHandler`. With the endpoint's `quoteFieldsMode: 'opt-in'`, quote fields emitted for a bid/ask variant are stripped from result-only variants before the cache write, so existing feeds stay result-only.
 
+If bid/ask demand starts or stops for an already-open subscription, `StreamingTransport` forces a full resubscribe. Subscription builders can call `this.variantResolver.wantsBidAsk(params)` to include quote fields when the provider needs a different subscription for them.
+
 ## Example implementation of SubscriptionTransport
 
 ```typescript

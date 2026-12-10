@@ -432,7 +432,7 @@ test.serial('inversion config is rejected with 400 when unsupported', async (t) 
   }
 })
 
-test.serial('existing inversion input parameters keep their prior behavior', async (t) => {
+test.serial('reserved inversion input param fails startup', async (t) => {
   const domainInputParameters = new InputParameters({
     base: { type: 'string', description: 'base', required: true },
     quote: { type: 'string', description: 'quote', required: true },
@@ -446,18 +446,28 @@ test.serial('existing inversion input parameters keep their prior behavior', asy
   })
   const adapter = new Adapter({ name: 'TEST', endpoints: [endpoint] })
 
-  const context = t.context as TestContext
-  context.testAdapter = await TestAdapter.start(adapter, context)
-
-  const response = await context.testAdapter.request({
-    endpoint: 'test',
-    base: 'BTC',
-    quote: 'USD',
-    inversion: 'provider-specific-mode',
+  await t.throwsAsync(TestAdapter.start(adapter, t.context as TestContext), {
+    message: /reserved name\/alias "inversion"/,
   })
+})
 
-  t.is(response.statusCode, 200)
-  t.is(transport.receivedData[0]['inversion'], 'provider-specific-mode')
+test.serial('reserved bidAsk input param fails startup', async (t) => {
+  const domainInputParameters = new InputParameters({
+    base: { type: 'string', description: 'base', required: true },
+    quote: { type: 'string', description: 'quote', required: true },
+    bidAsk: { type: 'boolean', description: 'domain bid/ask mode' },
+  } as unknown as typeof inputParameters.definition)
+  const transport = new ForegroundPriceTransport()
+  const endpoint = new AdapterEndpoint<TestGenerics>({
+    name: 'test',
+    inputParameters: domainInputParameters as unknown as typeof inputParameters,
+    transport,
+  })
+  const adapter = new Adapter({ name: 'TEST', endpoints: [endpoint] })
+
+  await t.throwsAsync(TestAdapter.start(adapter, t.context as TestContext), {
+    message: /reserved name\/alias "bidAsk"/,
+  })
 })
 
 test.serial('absent or disabled inversion keeps the raw response and cache key', async (t) => {

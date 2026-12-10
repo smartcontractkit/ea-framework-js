@@ -162,7 +162,7 @@ For an inverted forex feed, use the provider-facing pair and add inversion:
 - Transports with `foregroundExecute` return 400 for inversion and bid/ask.
 - With `includes.json`, explicit inversion composes with the includes transform; includes-inverse pairs cancel.
 - Inversion creates a new feed identity. Upgrade writers, then readers, then enable inversion. Older EA builds drop unknown params, so gate jobspec/RDD changes on the deployed version.
-- `inversion` and `bidAsk` are reserved input param names/aliases. Existing adapters keep them as domain params; the reserved behavior is disabled and startup warns.
+- `inversion` and `bidAsk` are reserved input param names/aliases. An endpoint that declares either name fails startup; rename the param. No current EA uses them as domain params.
 
 ## Request Transforms
 

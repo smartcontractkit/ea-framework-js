@@ -121,18 +121,20 @@ export class AdapterEndpoint<T extends EndpointGenerics> implements AdapterEndpo
       param.aliases.includes(INVERSION_PARAM),
     )
     if (reservedParam) {
-      logger.warn(
-        `Endpoint "${this.name}" input param "${reservedParam.name}" uses reserved name/alias "${INVERSION_PARAM}". Inversion is disabled; rename the param to enable it.`,
-      )
+      throw new AdapterError({
+        statusCode: 500,
+        message: `Endpoint "${this.name}" input param "${reservedParam.name}" uses reserved name/alias "${INVERSION_PARAM}". Rename it; inversion is a framework-reserved request param.`,
+      })
     }
 
     const reservedBidAskParam = this.inputParameters.params.find((param) =>
       param.aliases.includes(BID_ASK_PARAM),
     )
     if (reservedBidAskParam) {
-      logger.warn(
-        `Endpoint "${this.name}" input param "${reservedBidAskParam.name}" uses reserved name/alias "${BID_ASK_PARAM}". Bid/ask selection is disabled; rename the param to enable it.`,
-      )
+      throw new AdapterError({
+        statusCode: 500,
+        message: `Endpoint "${this.name}" input param "${reservedBidAskParam.name}" uses reserved name/alias "${BID_ASK_PARAM}". Rename it; bid/ask selection is a framework-reserved request param.`,
+      })
     }
 
     this.adapterName = adapterName

@@ -34,12 +34,8 @@ const getRequestInversionConfig = (
   endpoint: AdapterEndpoint<EndpointGenerics>,
   data: Record<string, unknown>,
 ): InversionRequestConfig | undefined => {
-  // Keep adapters that already use `inversion` as a domain param; startup warns.
-  const hasReservedDomainParam = endpoint.inputParameters.params.some((param) =>
-    param.aliases.includes(INVERSION_PARAM),
-  )
   const rawConfig = data[INVERSION_PARAM]
-  if (hasReservedDomainParam || rawConfig === undefined) {
+  if (rawConfig === undefined) {
     return undefined
   }
 
@@ -57,12 +53,8 @@ const getRequestBidAskConfig = (
   endpoint: AdapterEndpoint<EndpointGenerics>,
   data: Record<string, unknown>,
 ): boolean | undefined => {
-  // Keep adapters that already use `bidAsk` as a domain param; startup warns.
-  const hasReservedDomainParam = endpoint.inputParameters.params.some((param) =>
-    param.aliases.includes(BID_ASK_PARAM),
-  )
   const rawConfig = data[BID_ASK_PARAM]
-  if (hasReservedDomainParam || rawConfig === undefined) {
+  if (rawConfig === undefined) {
     return undefined
   }
 
