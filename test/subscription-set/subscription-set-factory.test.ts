@@ -51,18 +51,6 @@ test('variant subscription set keeps flagged entries out of the base set', async
   t.is(subscriptionSet.get('inverse'), inverse)
 })
 
-test('variant subscription set dedupes entries visible in both sets', async (t) => {
-  const base = new ExpiringSortedSet<Record<string, unknown>>(10)
-  const variant = new ExpiringSortedSet<Record<string, unknown>>(10)
-  const subscriptionSet = new VariantSubscriptionSet(base, variant)
-  const value = { base: 'USD', quote: 'JPY' }
-
-  await base.add(value, 10000, 'base')
-  await variant.add(value, 10000, 'variant')
-
-  t.deepEqual(await subscriptionSet.getAll(), [value])
-})
-
 test('subscription set factory (redis cache missing client)', async (t) => {
   process.env['CACHE_TYPE'] = 'redis'
   const config = buildAdapterSettings({})

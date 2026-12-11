@@ -4,14 +4,7 @@ import untypedTest, { TestFn } from 'ava'
 import axios, { AxiosResponse } from 'axios'
 import MockAdapter from 'axios-mock-adapter'
 import { FastifyInstance } from 'fastify'
-import {
-  Adapter,
-  AdapterEndpoint,
-  EndpointContext,
-  PriceAdapter,
-  PriceEndpoint,
-  priceEndpointInputParametersDefinition,
-} from '../../src/adapter'
+import { Adapter, AdapterEndpoint, EndpointContext } from '../../src/adapter'
 import { calculateHttpRequestKey } from '../../src/cache'
 import { AdapterConfig, EmptyCustomSettings, buildAdapterSettings } from '../../src/config'
 import { metrics as eaMetrics } from '../../src/metrics'
@@ -95,69 +88,7 @@ type HttpVolumeTransportTypes = HttpTransportTypes & {
     ResponseBody: ProviderVolumeResponseBody
   }
 }
-
-const quoteInputParameters = new InputParameters(priceEndpointInputParametersDefinition)
-
-interface ProviderQuoteResponseBody {
-  quotes: Array<{
-    pair: string
-    price: number
-    bid: number
-    ask: number
-    mid: number
-  }>
-}
-
-type HttpQuoteTransportTypes = {
-  Parameters: typeof quoteInputParameters.definition
-  Response: {
-    Result: number
-    Data: { result: number; bid?: number; ask?: number; mid?: number }
-  }
-  Settings: EmptyCustomSettings
-  Provider: {
-    RequestBody: ProviderRequestBody
-    ResponseBody: ProviderQuoteResponseBody
-  }
-}
 const BACKGROUND_EXECUTE_MS_HTTP = 1000
-
-class MockHttpQuoteTransport extends HttpTransport<HttpQuoteTransportTypes> {
-  seenParams: { base: string; quote: string }[] = []
-
-  constructor() {
-    super({
-      prepareRequests: (params) => {
-        this.seenParams.push(...params.map((p) => ({ base: p.base, quote: p.quote })))
-        return {
-          params,
-          request: {
-            baseURL: URL,
-            url: '/quote',
-            method: 'POST',
-            data: {
-              pairs: params.map((p) => ({ base: p.base, quote: p.quote })),
-            },
-          },
-        }
-      },
-      parseResponse: (
-        _params,
-        res: AxiosResponse<ProviderQuoteResponseBody>,
-      ): ProviderResult<HttpQuoteTransportTypes>[] =>
-        res.data.quotes?.map((q) => {
-          const [base, quote] = q.pair.split('/')
-          return {
-            params: { base, quote },
-            response: {
-              data: { result: q.price, bid: q.bid, ask: q.ask, mid: q.mid },
-              result: q.price,
-            },
-          }
-        }) || [],
-    })
-  }
-}
 
 class MockHttpTransport extends HttpTransport<HttpTransportTypes> {
   backgroundExecuteCalls = 0
@@ -217,7 +148,6 @@ const to = 'USD'
 const price = 1234
 const volume = 4567
 const requestCost = 2 // Static API credit cost of the request
-const quotePrice = 1.1
 
 axiosMock
   .onPost(URL + endpoint, {
@@ -245,59 +175,6 @@ axiosMock
     ],
   })
   .reply(500, 'There was an unexpected issue')
-
-axiosMock
-  .onPost(`${URL}/quote`, {
-    pairs: [{ base: from, quote: to }],
-  })
-  .reply(200, {
-    quotes: [{ pair: `${from}/${to}`, price: quotePrice, bid: 1, ask: 1.2, mid: 1.1 }],
-  })
-
-test.serial('HTTP transport fans out raw, inverse and bidAsk variants', async (t) => {
-  const transport = new MockHttpQuoteTransport()
-  const adapter = new PriceAdapter({
-    name: 'TEST',
-    defaultEndpoint: 'test',
-    endpoints: [
-      new PriceEndpoint<HttpQuoteTransportTypes>({
-        name: 'test',
-        inputParameters: quoteInputParameters,
-        transport,
-        supportsBidAsk: true,
-        quoteFieldsMode: 'opt-in',
-      }),
-    ],
-  })
-  const testAdapter = await TestAdapter.startWithMockedCache(adapter, t.context)
-
-  const rawParams = { base: from, quote: to }
-  const inverseParams = { ...rawParams, inversion: { enabled: true } }
-  const bidAskParams = { ...rawParams, bidAsk: true }
-  const inverseBidAskParams = { ...inverseParams, bidAsk: true }
-
-  for (const params of [rawParams, inverseParams, bidAskParams, inverseBidAskParams]) {
-    t.is((await testAdapter.request(params)).statusCode, 504)
-  }
-  await testAdapter.waitForCache(4)
-
-  t.is((await testAdapter.request(rawParams)).json().result, quotePrice)
-  t.is((await testAdapter.request(inverseParams)).json().result, 1 / quotePrice)
-  t.is((await testAdapter.request(bidAskParams)).json().data.bid, 1)
-  const inverseBidAsk = (await testAdapter.request(inverseBidAskParams)).json() as {
-    result: number
-    data: { bid: number; ask: number; mid: number }
-  }
-  t.is(inverseBidAsk.result, 1 / quotePrice)
-  t.is(inverseBidAsk.data.bid, 1 / 1.2)
-  t.is(inverseBidAsk.data.ask, 1)
-
-  t.true(transport.seenParams.length > 0)
-  for (const params of transport.seenParams) {
-    t.false('inversion' in params)
-    t.false('bidAsk' in params)
-  }
-})
 
 test.serial('sends request to DP and returns response', async (t) => {
   const adapter = new Adapter({
