@@ -60,9 +60,18 @@ export abstract class StreamingTransport<
     const localSubscriptionsSet = new Set(this.localSubscriptions.map((s) => JSON.stringify(s)))
     const providerKey = (params: TypeFromDefinition<T['Parameters']>): string =>
       calculateProviderParamsKey(params as Record<string, unknown>)
-    const changedKeys = this.variantResolver.bidAskDemandChangeKeys()
-    const localKeys = new Set(this.localSubscriptions.map(providerKey))
-    const resubscribeKeys = new Set([...changedKeys].filter((key) => localKeys.has(key)))
+    const changedKeys = this.variantResolver.hasBidAskDemandChange()
+      ? this.variantResolver.bidAskDemandChangeKeys()
+      : new Set<string>()
+    const resubscribeKeys = new Set<string>()
+    if (changedKeys.size) {
+      const localKeys = new Set(this.localSubscriptions.map(providerKey))
+      for (const key of changedKeys) {
+        if (localKeys.has(key)) {
+          resubscribeKeys.add(key)
+        }
+      }
+    }
 
     const newSubscriptions = desiredSubs.filter(
       (s) => !localSubscriptionsSet.has(JSON.stringify(s)),

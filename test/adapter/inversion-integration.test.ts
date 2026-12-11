@@ -389,6 +389,48 @@ test.serial('unsupported inversion and bidAsk requests fail closed with 400', as
   }
 })
 
+test.serial('case-variant flag names are rejected, not dropped', async (t) => {
+  const transport = new TestTransport()
+  const testAdapter = await TestAdapter.startWithMockedCache(
+    buildAdapter(transport),
+    t.context as TestContext,
+  )
+
+  const cases: [string, unknown, string][] = [
+    ['bidask', true, 'bidAsk'],
+    ['BidAsk', true, 'bidAsk'],
+    ['BIDASK', true, 'bidAsk'],
+    ['Inversion', { enabled: true }, 'inversion'],
+    ['INVERSION', { enabled: true }, 'inversion'],
+  ]
+
+  for (const [key, value, canonical] of cases) {
+    const response = await testAdapter.request({ endpoint: 'test', ...btcUsd, [key]: value })
+    t.is(response.statusCode, 400, key)
+    const body = response.json() as { error: { message: string } }
+    t.true(body.error.message.includes(`use "${canonical}"`), key)
+  }
+
+  const response = await testAdapter.request({ endpoint: 'test', ...btcUsd })
+  t.is(response.statusCode, 200)
+})
+
+test.serial('inversion false is a no-op and keeps legacy behavior', async (t) => {
+  const transport = new TestTransport()
+  const testAdapter = await TestAdapter.startWithMockedCache(
+    buildAdapter(transport),
+    t.context as TestContext,
+  )
+
+  for (const inversion of [false, { enabled: false }]) {
+    const response = await testAdapter.request({ endpoint: 'test', ...btcUsd, inversion })
+    t.is(response.statusCode, 200)
+    t.is(response.json().result, 4)
+  }
+
+  t.false(transport.providerEntries.some((entry) => 'inversion' in entry))
+})
+
 test.serial('reserved inversion and bidAsk input params fail startup', async (t) => {
   for (const name of ['inversion', 'bidAsk', 'BidAsk']) {
     const domainInputParameters = new InputParameters({
