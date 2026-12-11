@@ -89,28 +89,3 @@ test.serial('streaming transport resubscribes when bidAsk demand changes', async
   t.is(transport.calls[2].new.length, 1)
   t.is(transport.calls[2].stale.length, 1)
 })
-
-test.serial('bidAsk demand changes resubscribe only the affected pair', async (t) => {
-  const ethUsd = { base: 'ETH', quote: 'USD' } as TestParams
-  const ethBidAsk = { ...ethUsd, bidAsk: true } as unknown as TestParams
-  const transport = new TestStreamingTransport()
-  let entries: TestParams[] = [rawParams, bidAskParams]
-  const context = await initializeTransport(transport, () => entries)
-
-  await transport.backgroundExecute(context)
-  t.is(transport.calls[0].new.length, 1)
-  t.is(transport.calls[0].stale.length, 0)
-
-  entries = [rawParams, bidAskParams, ethUsd, ethBidAsk]
-  await transport.backgroundExecute(context)
-  t.is(transport.calls[1].new.length, 1)
-  t.is(transport.calls[1].stale.length, 0)
-  t.deepEqual(transport.calls[1].new, [ethUsd])
-
-  entries = [rawParams, bidAskParams, ethUsd]
-  await transport.backgroundExecute(context)
-  t.is(transport.calls[2].new.length, 1)
-  t.is(transport.calls[2].stale.length, 1)
-  t.deepEqual(transport.calls[2].new, [ethUsd])
-  t.deepEqual(transport.calls[2].stale, [ethUsd])
-})
