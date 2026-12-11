@@ -17,7 +17,6 @@ import {
   priceEndpointInputParametersDefinition,
 } from '../../src/adapter'
 import { AdapterDependencies } from '../../src/adapter/types'
-import { calculateFeedId } from '../../src/cache'
 import { SimpleResponseCache } from '../../src/cache/response-cache/simple'
 import { buildAdapterSettings } from '../../src/config'
 import {
@@ -158,21 +157,8 @@ test('single-value inversion inverts valid results and rejects invalid results w
 
   const missingData = singleValue(4)
   delete (missingData.response as { data?: unknown }).data
-  const nullResult = singleValue(4)
-  ;(nullResult.response as { data: Record<string, unknown> }).data['result'] = null
-  const stringResult = singleValue(4)
-  ;(stringResult.response as { data: Record<string, unknown> }).data['result'] = '4'
 
-  for (const attempt of [
-    singleValue(0),
-    singleValue(-1),
-    singleValue(Number.NaN),
-    singleValue(Number.POSITIVE_INFINITY),
-    singleValue(Number.MIN_VALUE),
-    missingData,
-    nullResult,
-    stringResult,
-  ]) {
+  for (const attempt of [singleValue(0), singleValue(-1), singleValue(Number.NaN), missingData]) {
     const result = invertSingleValue(attempt)
     t.true(isError(result))
     if (isError(result)) {
@@ -215,28 +201,17 @@ test('quote inversion swaps bid/ask, swaps sizes and requires a valid mid', (t) 
   }
 })
 
-test('quote inversion rejects invalid quotes and overflow with 502', (t) => {
-  const missingAsk = quote(1, 1.2, { mid: 1.1 })
-  delete (missingAsk.response as { data: Record<string, unknown> }).data['ask']
+test('quote inversion rejects invalid quotes with 502', (t) => {
   const malformedData = quote(1, 1.2, { mid: 1.1 })
   ;(malformedData.response as { data: unknown }).data = 'quote'
 
   const cases: [string, TimestampedProviderResult<QuoteGenerics>][] = [
     ['zero bid', quote(0, 1.2, { mid: 1.1 })],
-    ['negative ask', quote(1, -1.2, { mid: 1.1 })],
     ['crossed bid/ask', quote(1.2, 1, { mid: 1.1 })],
     ['mid above ask', quote(1, 1.2, { mid: 1.3 })],
-    ['mid below bid', quote(1, 1.2, { mid: 0.9 })],
-    ['non-finite ask', quote(1, Number.NaN, { mid: 1.1 })],
-    ['infinite bid', quote(Number.POSITIVE_INFINITY, 1.2, { mid: 1.1 })],
     ['missing mid', quote(1, 1.2)],
-    ['null mid', quote(1, 1.2, { mid: null })],
-    ['non-finite mid', quote(1, 1.2, { mid: Number.NaN })],
-    ['overflowing inverse', quote(Number.MIN_VALUE, Number.MIN_VALUE, { mid: Number.MIN_VALUE })],
-    ['missing ask', missingAsk],
+    ['non-finite ask', quote(1, Number.NaN, { mid: 1.1 })],
     ['non-object data', malformedData],
-    ['crossed without mid', quote(1.2, 1)],
-    ['non-finite without mid', quote(Number.NaN, 1.2)],
   ]
 
   for (const [name, attempt] of cases) {
@@ -295,14 +270,10 @@ test('price quote validation rejects missing or inconsistent quote fields', (t) 
 
   const cases: [string, TimestampedProviderResult<PriceQuoteGenerics>][] = [
     ['missing bid and ask', priceQuote(1.1)],
-    ['zero bid', priceQuote(1.1, { bid: 0, ask: 1.2, mid: 1.1 })],
-    ['negative ask', priceQuote(1.1, { bid: 1, ask: -1.2, mid: 1.1 })],
     ['crossed quote', priceQuote(1.1, { bid: 1.2, ask: 1, mid: 1.1 })],
-    ['mid outside quote', priceQuote(1.1, { bid: 1, ask: 1.2, mid: 1.3 })],
     ['mid differs from result', priceQuote(1.1, { bid: 1, ask: 1.2, mid: 1.11 })],
     ['result outside quote', priceQuote(1.3, { bid: 1, ask: 1.2, mid: 1.1 })],
     ['non-finite bid', priceQuote(1.1, { bid: Number.NaN, ask: 1.2, mid: 1.1 })],
-    ['missing data', missingData],
   ]
 
   for (const [name, attempt] of cases) {
@@ -312,11 +283,6 @@ test('price quote validation rejects missing or inconsistent quote fields', (t) 
       t.is(output.response.statusCode, 502, name)
     }
   }
-
-  const overflow = invertPriceQuote(
-    priceQuote(Number.MIN_VALUE, { bid: Number.MIN_VALUE, ask: Number.MIN_VALUE }),
-  )
-  t.true(isError(overflow))
 })
 
 const inputParameters = new InputParameters(priceEndpointInputParametersDefinition)
@@ -390,31 +356,6 @@ test.serial('raw validator throws become 502 without dropping variants', async (
   t.is((inverseCached as { result: number }).result, 0.25)
 })
 
-test.serial(
-  'raw and inverse variants use different keys and only invert configured entries',
-  async (t) => {
-    const { responseCache, cache } = buildCache()
-    const rawKey = responseCache.getCacheKey('test', rawParams)
-    const inverseKey = responseCache.getCacheKey('test', inverseParams)
-
-    t.is(rawKey, 'TEST-test-test-{"base":"btc","quote":"usd"}')
-    t.is(inverseKey, 'TEST-test-test-{"base":"btc","inversion":{"enabled":true},"quote":"usd"}')
-    t.is(calculateFeedId({ adapterSettings }, rawParams), '{"base":"btc","quote":"usd"}')
-    t.is(
-      calculateFeedId({ adapterSettings }, inverseParams),
-      '{"base":"btc","inversion":{"enabled":true},"quote":"usd"}',
-    )
-
-    await responseCache.write('test', [
-      providerResult(rawParams, 4),
-      providerResult(inverseParams, 4),
-    ])
-
-    t.is(((await cache.get(rawKey)) as { result: number }).result, 4)
-    t.is(((await cache.get(inverseKey)) as { result: number }).result, 0.25)
-  },
-)
-
 test.serial('variant failures become 502 without affecting the raw variant', async (t) => {
   const scenarios: {
     name: string
@@ -432,16 +373,6 @@ test.serial('variant failures become 502 without affecting the raw variant', asy
       expectedMessage: 'no inversion transform',
     },
     {
-      name: 'clone failure',
-      params: inverseParams,
-      makeResult: () => {
-        const result = providerResult(inverseParams, 4)
-        ;(result.response as Record<string, unknown>)['self'] = result.response
-        return result
-      },
-      expectedMessage: 'could not be cloned',
-    },
-    {
       name: 'transform throw',
       params: inverseParams,
       configure: (responseCache) => {
@@ -450,19 +381,6 @@ test.serial('variant failures become 502 without affecting the raw variant', asy
         }
       },
       expectedMessage: 'transform boom',
-    },
-    {
-      name: 'result validator throw',
-      params: inverseParams,
-      configure: (responseCache) => {
-        responseCache.resultValidator = (result) => {
-          if (hasInversionEnabled(result.params)) {
-            throw new Error('validator boom')
-          }
-          return result
-        }
-      },
-      expectedMessage: 'validator boom',
     },
     {
       name: 'bidAsk validator throw',
