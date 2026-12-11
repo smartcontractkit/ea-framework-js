@@ -3,8 +3,8 @@ import { installTimers } from '../helper'
 import untypedTest, { TestFn } from 'ava'
 import axios, { AxiosRequestConfig } from 'axios'
 import MockAdapter from 'axios-mock-adapter'
-import { Adapter, AdapterEndpoint } from '../../src/adapter'
-import { AdapterConfig, EmptyCustomSettings } from '../../src/config'
+import { Adapter, AdapterEndpoint, EndpointContext } from '../../src/adapter'
+import { AdapterConfig, buildAdapterSettings, EmptyCustomSettings } from '../../src/config'
 import { SSEConfig, SseTransport } from '../../src/transports'
 import { ProviderResult, SingleNumberResultResponse } from '../../src/util'
 import { InputParameters } from '../../src/validation'
@@ -194,4 +194,43 @@ test('connects to EventSource, subscribes, gets message, unsubscribes and handle
   t.is(error2.statusCode, 504)
 
   t.context.clock.uninstall()
+})
+
+test('SSE unsubscribes before subscribing when both deltas are present', async (t) => {
+  const order: string[] = []
+  const transport = new SseTransport<StreamEndpointTypes>({
+    prepareSSEConnectionConfig: () => ({ url: URL }),
+    prepareSubscriptionRequest: () => ({ method: 'POST', url: `${URL}/sub` }),
+    prepareUnsubscriptionRequest: () => ({ method: 'POST', url: `${URL}/unsub` }),
+    eventListeners: [],
+  })
+  transport.name = 'test'
+  ;(transport as unknown as { requester: unknown }).requester = {
+    request: async (_key: string, req: AxiosRequestConfig) => {
+      order.push(req.url as string)
+      return { data: {} }
+    },
+  }
+  ;(transport as unknown as { sseConnection: unknown }).sseConnection = {
+    readyState: 1,
+    OPEN: 1,
+    addEventListener: () => {},
+  }
+
+  const adapterSettings = buildAdapterSettings({
+    overrides: { BACKGROUND_EXECUTE_MS_SSE: 0, SSE_KEEPALIVE_SLEEP: 100000 },
+  })
+  const context = {
+    endpointName: 'test',
+    inputParameters,
+    adapterSettings,
+  } as unknown as EndpointContext<StreamEndpointTypes>
+
+  await transport.streamHandler(context, {
+    desired: [{ base: 'BTC', quote: 'USD' }],
+    new: [{ base: 'BTC', quote: 'USD' }],
+    stale: [{ base: 'ETH', quote: 'USD' }],
+  })
+
+  t.deepEqual(order, [`${URL}/unsub`, `${URL}/sub`])
 })

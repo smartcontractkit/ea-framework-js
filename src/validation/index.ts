@@ -68,6 +68,26 @@ const getRequestBidAskConfig = (
   return enabled
 }
 
+const RESERVED_FLAG_NAMES = [INVERSION_PARAM, BID_ASK_PARAM] as const
+
+/**
+ * Reject case variants of the reserved flag names before `validateInput` drops unknown keys.
+ * Without this, `bidask` or `Inversion` would be silently ignored and the ordinary feed served.
+ */
+const assertNoCaseVariantFlags = (data: Record<string, unknown>): void => {
+  for (const key of Object.keys(data)) {
+    const canonicalName = RESERVED_FLAG_NAMES.find(
+      (name) => name !== key && name.toLowerCase() === key.toLowerCase(),
+    )
+    if (canonicalName) {
+      throw new AdapterInputError({
+        statusCode: 400,
+        message: `[Param: ${key}] is not a valid name; use "${canonicalName}"`,
+      })
+    }
+  }
+}
+
 const assertInversionTransportSupported = (
   endpoint: AdapterEndpoint<EndpointGenerics>,
   transportName: string,
@@ -169,6 +189,8 @@ export const validatorMiddleware: AdapterMiddlewareBuilder =
         statusCode: 404,
       })
     }
+
+    assertNoCaseVariantFlags(requestBody.data as Record<string, unknown>)
 
     const inversionConfig = getRequestInversionConfig(
       endpoint,
