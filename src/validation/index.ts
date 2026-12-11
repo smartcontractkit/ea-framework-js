@@ -1,7 +1,14 @@
 import { createHash } from 'crypto'
 import { FastifyError, FastifyReply, FastifyRequest, HookHandlerDoneFunction } from 'fastify'
 import { ReplyError as RedisError } from 'ioredis'
-import { Adapter } from '../adapter'
+import { Adapter, AdapterEndpoint, EndpointGenerics } from '../adapter'
+import {
+  BID_ASK_PARAM,
+  INVERSION_PARAM,
+  InversionRequestConfig,
+  validateBidAskRequestConfig,
+  validateInversionRequestConfig,
+} from '../adapter/inverse'
 import { calculateCacheKey } from '../cache'
 import { CMD_SENT_STATUS, recordRedisCommandMetric } from '../metrics'
 import { getMetricsMeta } from '../metrics/util'
@@ -22,6 +29,127 @@ import {
 export { InputParameters } from './input-params'
 
 const errorCatcherLogger = makeLogger('ErrorCatchingMiddleware')
+
+const getRequestInversionConfig = (
+  endpoint: AdapterEndpoint<EndpointGenerics>,
+  data: Record<string, unknown>,
+): InversionRequestConfig | undefined => {
+  const rawConfig = data[INVERSION_PARAM]
+  if (rawConfig === undefined) {
+    return undefined
+  }
+
+  const config = validateInversionRequestConfig(rawConfig)
+  if (config.enabled && !endpoint.inversionTransform) {
+    throw new AdapterInputError({
+      statusCode: 400,
+      message: `Endpoint "${endpoint.name}" does not support inversion`,
+    })
+  }
+  return config
+}
+
+const getRequestBidAskConfig = (
+  endpoint: AdapterEndpoint<EndpointGenerics>,
+  data: Record<string, unknown>,
+): boolean | undefined => {
+  const rawConfig = data[BID_ASK_PARAM]
+  if (rawConfig === undefined) {
+    return undefined
+  }
+
+  const enabled = validateBidAskRequestConfig(rawConfig)
+  if (enabled && !endpoint.supportsBidAsk) {
+    throw new AdapterInputError({
+      statusCode: 400,
+      message: `Endpoint "${endpoint.name}" does not support bidAsk`,
+    })
+  }
+  return enabled
+}
+
+const RESERVED_FLAG_NAMES = [INVERSION_PARAM, BID_ASK_PARAM] as const
+
+/**
+ * Reject case variants of the reserved flag names before `validateInput` drops unknown keys.
+ * Without this, `bidask` or `Inversion` would be silently ignored and the ordinary feed served.
+ */
+const assertNoCaseVariantFlags = (data: Record<string, unknown>): void => {
+  for (const key of Object.keys(data)) {
+    const canonicalName = RESERVED_FLAG_NAMES.find(
+      (name) => name !== key && name.toLowerCase() === key.toLowerCase(),
+    )
+    if (canonicalName) {
+      throw new AdapterInputError({
+        statusCode: 400,
+        message: `[Param: ${key}] is not a valid name; use "${canonicalName}"`,
+      })
+    }
+  }
+}
+
+const assertInversionTransportSupported = (
+  endpoint: AdapterEndpoint<EndpointGenerics>,
+  transportName: string,
+): void => {
+  const transport = endpoint.transportRoutes.get(transportName)
+  if (!transport?.supportsInversion || transport.foregroundExecute) {
+    throw new AdapterInputError({
+      statusCode: 400,
+      message: `Transport "${transportName}" does not support inversion`,
+    })
+  }
+}
+
+const assertBidAskTransportSupported = (
+  endpoint: AdapterEndpoint<EndpointGenerics>,
+  transportName: string,
+): void => {
+  const transport = endpoint.transportRoutes.get(transportName)
+  if (!transport?.supportsBidAsk || transport.foregroundExecute) {
+    throw new AdapterInputError({
+      statusCode: 400,
+      message: `Transport "${transportName}" does not support bidAsk`,
+    })
+  }
+}
+
+/** Custom keys may not distinguish result-only and bid/ask variants. Fail closed. */
+const assertBidAskCacheKeySupported = (endpoint: AdapterEndpoint<EndpointGenerics>): void => {
+  if (endpoint.cacheKeyGenerator) {
+    throw new AdapterInputError({
+      statusCode: 400,
+      message: `Endpoint "${endpoint.name}" cannot use bidAsk with a custom cacheKeyGenerator: keys may not distinguish variants`,
+    })
+  }
+}
+
+/** Custom keys may not distinguish raw and inverse requests. Fail closed. */
+const assertInversionCacheKeySupported = (endpoint: AdapterEndpoint<EndpointGenerics>): void => {
+  if (endpoint.cacheKeyGenerator) {
+    throw new AdapterInputError({
+      statusCode: 400,
+      message: `Endpoint "${endpoint.name}" cannot use inversion with a custom cacheKeyGenerator: keys may not distinguish variants`,
+    })
+  }
+}
+
+const attachInversion = (
+  data: Record<string, unknown>,
+  config: InversionRequestConfig | undefined,
+): void => {
+  if (!config?.enabled) {
+    return
+  }
+  data[INVERSION_PARAM] = { enabled: true }
+}
+
+const attachBidAsk = (data: Record<string, unknown>, enabled: boolean | undefined): void => {
+  if (enabled !== true) {
+    return
+  }
+  data[BID_ASK_PARAM] = true
+}
 
 export const validatorMiddleware: AdapterMiddlewareBuilder =
   (adapter: Adapter) =>
@@ -62,6 +190,17 @@ export const validatorMiddleware: AdapterMiddlewareBuilder =
       })
     }
 
+    assertNoCaseVariantFlags(requestBody.data as Record<string, unknown>)
+
+    const inversionConfig = getRequestInversionConfig(
+      endpoint,
+      requestBody.data as Record<string, unknown>,
+    )
+    const bidAskEnabled = getRequestBidAskConfig(
+      endpoint,
+      requestBody.data as Record<string, unknown>,
+    )
+
     // Validate the incoming data and normalize
     validateOverrides(requestBody.data)
     const validatedData = endpoint.inputParameters.validateInput(requestBody.data)
@@ -71,6 +210,7 @@ export const validatorMiddleware: AdapterMiddlewareBuilder =
       data: validatedData,
       endpointName: endpoint.name,
       requestEndpointName: endpointParam,
+      requestBidAsk: bidAskEnabled === true,
     } as AdapterRequestContext<TypeFromDefinition<InputParametersDefinition>>
 
     // We do it afterwards so the custom routers can have a request with a requestContext fulfilled (sans transportName, ofc)
@@ -78,6 +218,16 @@ export const validatorMiddleware: AdapterMiddlewareBuilder =
       req,
       adapter.config.settings,
     )
+
+    if (inversionConfig?.enabled) {
+      assertInversionTransportSupported(endpoint, req.requestContext.transportName)
+      assertInversionCacheKeySupported(endpoint)
+    }
+
+    if (bidAskEnabled === true) {
+      assertBidAskTransportSupported(endpoint, req.requestContext.transportName)
+      assertBidAskCacheKeySupported(endpoint)
+    }
 
     // Custom input validation defined in the EA
     const error =
@@ -91,26 +241,32 @@ export const validatorMiddleware: AdapterMiddlewareBuilder =
     // This is the last time modifications are supposed to happen to the request.
     endpoint.runRequestTransforms(req, adapter.config.settings)
 
+    // Attach after transforms so adapter transforms cannot drop or forward it to the provider.
+    attachInversion(req.requestContext.data as Record<string, unknown>, inversionConfig)
+    attachBidAsk(req.requestContext.data as Record<string, unknown>, bidAskEnabled)
+
     if (
       adapter.config.settings.METRICS_ENABLED &&
       adapter.config.settings.EXPERIMENTAL_METRICS_ENABLED
     ) {
       // Add metrics meta which includes feedId to the request
       // Perform after overrides to maintain consistent Feed IDs across the same adapter
+      // Use resolved data only when a variant flag was attached; otherwise keep the legacy source.
       const metrics = getMetricsMeta(
         {
           inputParameters: endpoint.inputParameters,
           adapterSettings: adapter.config.settings,
         },
-        validatedData,
+        inversionConfig?.enabled || bidAskEnabled === true
+          ? req.requestContext.data
+          : validatedData,
       )
       req.requestContext = { ...req.requestContext, meta: { metrics } }
     }
 
     // Now that all the transformations have been applied, all that's left is calculating the cache key
     if (endpoint.cacheKeyGenerator) {
-      let cacheKey
-      cacheKey = endpoint.cacheKeyGenerator(req.requestContext.data)
+      let cacheKey = endpoint.cacheKeyGenerator(req.requestContext.data)
       if (cacheKey.length > adapter.config.settings.MAX_COMMON_KEY_SIZE) {
         errorCatcherLogger.warn(
           `Generated custom cache key for adapter request is bigger than the MAX_COMMON_KEY_SIZE and will be truncated`,

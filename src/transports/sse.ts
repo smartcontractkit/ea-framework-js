@@ -2,7 +2,7 @@ import { AxiosRequestConfig } from 'axios'
 import { EventSource, EventSourceInit } from 'eventsource'
 import { EndpointContext } from '../adapter'
 import { calculateHttpRequestKey } from '../cache'
-import { makeLogger, sleep } from '../util'
+import { censorLogs, makeLogger, sleep } from '../util'
 import { Requester } from '../util/requester'
 import { PartialSuccessfulResponse, ProviderResult, TimestampedProviderResult } from '../util/types'
 import { TypeFromDefinition } from '../validation/input-params'
@@ -38,6 +38,8 @@ type SSETransportGenerics = TransportGenerics & {
  * @typeParam T - Helper struct type that will be used to pass types to the generic parameters (check [[SSETransportGenerics]])
  */
 export class SseTransport<T extends SSETransportGenerics> extends StreamingTransport<T> {
+  supportsInversion = true
+  supportsBidAsk = true
   EventSource: typeof EventSource = EventSource
   eventListeners!: {
     type: string
@@ -85,7 +87,7 @@ export class SseTransport<T extends SSETransportGenerics> extends StreamingTrans
     endpointName: string,
     transportName: string,
   ): Promise<void> {
-    super.initialize(dependencies, adapterSettings, endpointName, transportName)
+    await super.initialize(dependencies, adapterSettings, endpointName, transportName)
     this.requester = dependencies.requester
     if (dependencies.eventSource) {
       this.EventSource = dependencies.eventSource
@@ -118,7 +120,9 @@ export class SseTransport<T extends SSETransportGenerics> extends StreamingTrans
             }
             return result
           })
-          this.responseCache.write(this.name, results)
+          this.writeResults(results).catch((error) => {
+            censorLogs(() => logger.error(`Error writing SSE results to cache: ${error}`))
+          })
         }
       }
 
@@ -135,29 +139,31 @@ export class SseTransport<T extends SSETransportGenerics> extends StreamingTrans
       this.timeOfLastReq = Date.now()
     }
 
-    if (subscriptions.new.length) {
-      const subscribeRequest = this.config.prepareSubscriptionRequest(subscriptions.new, context)
-      makeRequest(
-        calculateHttpRequestKey({
-          context,
-          transportName: this.name,
-          data: subscriptions.new,
-        }),
-        subscribeRequest,
-      )
-    }
+    // Await the unsubscribe before subscribing: a forced bid/ask resubscribe puts desired params
+    // in both lists, and an incremental /unsub racing after /sub would remove the live feed.
     if (subscriptions.stale.length) {
       const unsubscribeRequest = this.config.prepareUnsubscriptionRequest(
         subscriptions.stale,
         context,
       )
-      makeRequest(
+      await makeRequest(
         calculateHttpRequestKey({
           context,
           transportName: this.name,
           data: subscriptions.stale,
         }),
         unsubscribeRequest,
+      )
+    }
+    if (subscriptions.new.length) {
+      const subscribeRequest = this.config.prepareSubscriptionRequest(subscriptions.new, context)
+      await makeRequest(
+        calculateHttpRequestKey({
+          context,
+          transportName: this.name,
+          data: subscriptions.new,
+        }),
+        subscribeRequest,
       )
     }
     if (
