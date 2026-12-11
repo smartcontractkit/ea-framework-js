@@ -4,6 +4,7 @@ import untypedTest, { TestFn } from 'ava'
 import { Server } from 'mock-socket'
 import WebSocket from 'ws'
 import { Adapter, AdapterEndpoint, EndpointContext } from '../../src/adapter'
+import { invertPriceQuote, invertSingleValue, validatePriceQuote } from '../../src/adapter/inverse'
 import { AdapterConfig, EmptyCustomSettings } from '../../src/config'
 import { metrics as eaMetrics } from '../../src/metrics'
 import {
@@ -72,6 +73,10 @@ const createAdapter = (
   ) => Promise<void> | void,
   pongHandler?: (connection: WebSocket, data: Buffer) => void,
   buildersOverride?: WebSocketTransportConfig<WebSocketTypes>['builders'],
+  endpointFactory?: (
+    transport: WebSocketTransport<WebSocketTypes>,
+  ) => AdapterEndpoint<WebSocketTypes>,
+  // eslint-disable-next-line max-params
 ): Adapter => {
   const websocketTransport = new WebSocketTransport<WebSocketTypes>({
     url: () => ENDPOINT_URL,
@@ -88,12 +93,20 @@ const createAdapter = (
           return []
         }
         const [base, quote] = message.pair.split('/')
+        const quoteMessage = message as ProviderMessage & {
+          bid?: number
+          ask?: number
+          mid?: number
+        }
         return [
           {
             params: { base, quote },
             response: {
               data: {
                 result: message.value,
+                ...(quoteMessage.bid === undefined
+                  ? {}
+                  : { bid: quoteMessage.bid, ask: quoteMessage.ask, mid: quoteMessage.mid }),
               },
               result: message.value,
               timestamps: {
@@ -115,11 +128,13 @@ const createAdapter = (
     },
   })
 
-  const webSocketEndpoint = new AdapterEndpoint({
-    name: 'TEST',
-    transport: websocketTransport,
-    inputParameters,
-  })
+  const webSocketEndpoint =
+    endpointFactory?.(websocketTransport) ??
+    new AdapterEndpoint({
+      name: 'TEST',
+      transport: websocketTransport,
+      inputParameters,
+    })
 
   const config = new AdapterConfig(
     {},
@@ -2199,5 +2214,96 @@ test.serial(
 
     t.is(unsubscribeMessages.length, 1)
     t.deepEqual(unsubscribeMessages[0].pairs, ['ETH/USD'])
+  },
+)
+
+class QuoteWebSocketEndpoint extends AdapterEndpoint<WebSocketTypes> {
+  constructor(transport: WebSocketTransport<WebSocketTypes>) {
+    super({
+      name: 'test',
+      inputParameters,
+      transport,
+      supportsBidAsk: true,
+      quoteFieldsMode: 'opt-in',
+    })
+    this.inversionTransform = invertSingleValue<WebSocketTypes>
+    this.bidAskInversionTransform = invertPriceQuote<WebSocketTypes>
+    this.bidAskResultValidator = validatePriceQuote<WebSocketTypes>
+  }
+}
+
+test.serial(
+  'websocket variants write raw, inverse and bidAsk entries from one provider push',
+  async (t) => {
+    const base = 'BTC'
+    const quote = 'USD'
+    const value = 1.1
+
+    mockWebSocketProvider(WebSocketClassProvider)
+    const mockWsServer = new Server(ENDPOINT_URL, { mock: false })
+    mockWsServer.on('connection', (socket) => {
+      const sendQuote = () =>
+        socket.send(JSON.stringify({ pair: `${base}/${quote}`, value, bid: 1, ask: 1.2, mid: 1.1 }))
+      socket.on('message', sendQuote)
+      const keepAliveInterval = setInterval(sendQuote, 1000)
+      socket.on('close', () => clearInterval(keepAliveInterval))
+    })
+
+    const adapter = createAdapter(
+      {
+        WS_SUBSCRIPTION_TTL: 60_000,
+        WS_SUBSCRIPTION_UNRESPONSIVE_TTL: 180_000,
+      },
+      undefined,
+      undefined,
+      undefined,
+      (transport) => new QuoteWebSocketEndpoint(transport),
+    )
+    const testAdapter = await TestAdapter.startWithMockedCache(adapter, t.context)
+
+    const requests = [
+      { base, quote },
+      { base, quote, inversion: { enabled: true } },
+      { base, quote, bidAsk: true },
+      { base, quote, bidAsk: true, inversion: { enabled: true } },
+    ]
+    for (const [index, requestData] of requests.entries()) {
+      await testAdapter.startBackgroundExecuteThenGetResponse(t, {
+        requestData,
+        expectedCacheSize: index + 1,
+      })
+    }
+
+    const raw = (await testAdapter.request(requests[0])).json() as {
+      result: number
+      data: { bid?: number }
+    }
+    const inverse = (await testAdapter.request(requests[1])).json() as {
+      result: number
+      data: { bid?: number }
+    }
+    const bidAsk = (await testAdapter.request(requests[2])).json() as {
+      result: number
+      data: { bid?: number; ask?: number }
+    }
+    const inverseBidAsk = (await testAdapter.request(requests[3])).json() as {
+      result: number
+      data: { bid?: number; ask?: number }
+    }
+
+    t.is(raw.result, value)
+    t.is(raw.data.bid, undefined)
+    t.is(inverse.result, 1 / value)
+    t.is(inverse.data.bid, undefined)
+    t.is(bidAsk.result, value)
+    t.is(bidAsk.data.bid, 1)
+    t.is(bidAsk.data.ask, 1.2)
+    t.is(inverseBidAsk.result, 1 / value)
+    t.is(inverseBidAsk.data.bid, 1 / 1.2)
+    t.is(inverseBidAsk.data.ask, 1)
+
+    testAdapter.api.close()
+    mockWsServer.close()
+    await t.context.clock.runToLastAsync()
   },
 )

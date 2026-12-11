@@ -100,6 +100,7 @@ export class AdapterEndpoint<T extends EndpointGenerics> implements AdapterEndpo
     this.customInputValidation = params.customInputValidation
     this.customOutputValidation = params.customOutputValidation
     this.overrides = params.overrides
+    this.inversionTransform = params.inversionTransform
     this.bidAskInversionTransform = params.bidAskInversionTransform
     this.supportsBidAsk = params.supportsBidAsk
     this.quoteFieldsMode = params.quoteFieldsMode ?? 'preserve'
@@ -117,24 +118,20 @@ export class AdapterEndpoint<T extends EndpointGenerics> implements AdapterEndpo
     dependencies: AdapterDependencies,
     adapterSettings: T['Settings'],
   ): Promise<void> {
-    const reservedParam = this.inputParameters.params.find((param) =>
-      param.aliases.includes(INVERSION_PARAM),
-    )
-    if (reservedParam) {
-      throw new AdapterError({
-        statusCode: 500,
-        message: `Endpoint "${this.name}" input param "${reservedParam.name}" uses reserved name/alias "${INVERSION_PARAM}". Rename it; inversion is a framework-reserved request param.`,
-      })
-    }
-
-    const reservedBidAskParam = this.inputParameters.params.find((param) =>
-      param.aliases.includes(BID_ASK_PARAM),
-    )
-    if (reservedBidAskParam) {
-      throw new AdapterError({
-        statusCode: 500,
-        message: `Endpoint "${this.name}" input param "${reservedBidAskParam.name}" uses reserved name/alias "${BID_ASK_PARAM}". Rename it; bid/ask selection is a framework-reserved request param.`,
-      })
+    const reservedNames: [string, string][] = [
+      [INVERSION_PARAM, 'inversion is a framework-reserved request param'],
+      [BID_ASK_PARAM, 'bid/ask selection is a framework-reserved request param'],
+    ]
+    for (const [reservedName, reason] of reservedNames) {
+      const reservedParam = this.inputParameters.params.find((param) =>
+        param.aliases.some((alias) => alias.toLowerCase() === reservedName.toLowerCase()),
+      )
+      if (reservedParam) {
+        throw new AdapterError({
+          statusCode: 500,
+          message: `Endpoint "${this.name}" input param "${reservedParam.name}" uses reserved name/alias "${reservedName}". Rename it; ${reason}.`,
+        })
+      }
     }
 
     this.adapterName = adapterName

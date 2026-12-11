@@ -1,0 +1,42 @@
+# Inversion / Bid-Ask Downstream Compatibility
+
+This page lists the consumers of the inversion and bid/ask changes and the tests that pin
+their behavior. Use it as the review checklist for the framework release and the EA rollout.
+
+## Framework consumers
+
+| Consumer                                              | Contract                                                                                                                                                        | Test                                                                                                                  |
+| ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `PriceEndpoint` (all existing EA price feeds)         | Without flags: response, cache key, feed ID and validator behavior unchanged. `preserve` keeps existing quote fields.                                           | `test/adapter/downstream-contracts.test.ts` ("PriceEndpoint legacy..."), `test/adapter/inversion-integration.test.ts` |
+| `PriceEndpoint` + `bidAsk`                            | Result-only variants stay result-only with `opt-in`; bid/ask variants expose bid/ask/mid; inverse bid/ask inverts the full quote.                               | `test/adapter/inversion-integration.test.ts` ("bidAsk modes...")                                                      |
+| `LwbaEndpoint` (LWBA feeds)                           | Raw response unchanged; inverse inverts bid/ask/mid; missing or non-finite mid is 502 for raw and inverse.                                                      | `test/adapter/downstream-contracts.test.ts` ("LwbaEndpoint..."), `test/adapter/inverse.test.ts`                       |
+| Custom `AdapterEndpoint`                              | `inversionTransform` / `bidAskInversionTransform` can be supplied as endpoint params; `supportsBidAsk` opts into the request flag.                              | `test/adapter/downstream-contracts.test.ts` ("custom AdapterEndpoint...")                                             |
+| `resultValidator` / `customOutputValidation`          | Raw behavior unchanged. A throwing validator becomes a 502 for that entry and does not drop sibling variants or the batch.                                      | `test/adapter/endpoint.test.ts`, `test/adapter/inverse.test.ts` ("raw validator throws...")                           |
+| `HttpTransport`                                       | Provider request has no inversion/bidAsk params; one push fans out to raw, inverse and bid/ask cache keys.                                                      | `test/transports/http.test.ts` ("HTTP transport fans out...")                                                         |
+| `WebSocketTransport`                                  | Same fan-out and request stripping over a real WS mock.                                                                                                         | `test/transports/websocket.test.ts` ("websocket variants...")                                                         |
+| `SseTransport`                                        | Unsubscribe is awaited before subscribe so a forced resubscribe cannot remove live feeds; normal SSE flow unchanged.                                            | `test/transports/sse.test.ts`, code in `src/transports/sse.ts`                                                        |
+| Custom `SubscriptionTransport` / `StreamingTransport` | Must call `writeResults` to fan out; `new`/`stale` deltas may overlap on demand changes and must unsubscribe first.                                             | `test/adapter/inversion-integration.test.ts`, `test/transports/variant-demands.test.ts`                               |
+| Composite / foreground transports                     | Inversion and bidAsk return 400.                                                                                                                                | `test/adapter/inversion-integration.test.ts` ("unsupported...400")                                                    |
+| `includes.json` read path                             | Existing inverse display pairs still invert only `result`/`data.result`; bid/ask stay provider-direction until the display feed is migrated.                    | `test/adapter/downstream-contracts.test.ts` ("includes-inverse...")                                                   |
+| Request validation                                    | Reserved names fail startup; unsupported endpoint/transport/custom key return 400; `false` flags are a no-op.                                                   | `test/adapter/inversion-integration.test.ts`, `test/adapter/reserved-params.test.ts`                                  |
+| Streams shim                                          | The cache-key suffix and `meta.metrics.feedId` are identical for raw, inverse, bidAsk and inverse+bidAsk. No Go key change is needed for provider-facing pairs. | `test/adapter/downstream-contracts.test.ts` ("Streams cache keys...")                                                 |
+
+## Streams and rollout consumers
+
+| Consumer         | Required behavior                                                                                                                    | Status                                                                      |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------- |
+| Streams Go shim  | Forward the full `data` body; derive EVAL keys from the cache key/feed ID. Provider-facing + `inversion` + `bidAsk` already matches. | No code change for Option A; quote-aware includes-inverse remains deferred. |
+| RDD / jobspec    | `inversion` must be an object with `enabled`; `bidAsk` must be boolean; both change feed identity.                                   | Gate changes on the EA version that understands the flags.                  |
+| NOP              | Mixed framework versions silently drop unknown flags and serve the wrong direction.                                                  | Version inventory/preflight is mandatory before enabling jobs.              |
+| Includes cleanup | Remove `inverse: true` entries only after RDD, NOP and the shim are migrated.                                                        | Keep `inverse: false` and routing entries.                                  |
+
+## External adapters to update before enabling feeds
+
+| Adapter    | Required change                                                                                                                                                                             |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ICE        | Set `supportsInversion` / `supportsBidAsk`, write price results through `writeResults`, and refresh TTL from the full subscription entries (not provider-stripped `subscriptions.desired`). |
+| Tiingo     | Emit `bid`/`ask`/`mid` from the WS tuple (indices 4/5/7) for quote-capable endpoints.                                                                                                       |
+| TP / ICAP  | Emit bid/ask on all quote-capable feeds and synthesize bid/ask when the provider sends mid-only.                                                                                            |
+| Elwood     | Replace direct `responseCache.write` calls on subscribe-error paths with `writeResults`.                                                                                                    |
+| Finalto    | Excluded from OPDATA-9163; keep `preserve` and do not opt into `bidAsk` yet.                                                                                                                |
+| GSR / NCFX | Existing validators keep raw behavior; inversion runs after the validator only for inverse variants, so validate that range/transform validators accept inverted values.                    |

@@ -139,29 +139,31 @@ export class SseTransport<T extends SSETransportGenerics> extends StreamingTrans
       this.timeOfLastReq = Date.now()
     }
 
-    if (subscriptions.new.length) {
-      const subscribeRequest = this.config.prepareSubscriptionRequest(subscriptions.new, context)
-      makeRequest(
-        calculateHttpRequestKey({
-          context,
-          transportName: this.name,
-          data: subscriptions.new,
-        }),
-        subscribeRequest,
-      )
-    }
+    // Await the unsubscribe before subscribing: a forced bid/ask resubscribe puts desired params
+    // in both lists, and an incremental /unsub racing after /sub would remove the live feed.
     if (subscriptions.stale.length) {
       const unsubscribeRequest = this.config.prepareUnsubscriptionRequest(
         subscriptions.stale,
         context,
       )
-      makeRequest(
+      await makeRequest(
         calculateHttpRequestKey({
           context,
           transportName: this.name,
           data: subscriptions.stale,
         }),
         unsubscribeRequest,
+      )
+    }
+    if (subscriptions.new.length) {
+      const subscribeRequest = this.config.prepareSubscriptionRequest(subscriptions.new, context)
+      await makeRequest(
+        calculateHttpRequestKey({
+          context,
+          transportName: this.name,
+          data: subscriptions.new,
+        }),
+        subscribeRequest,
       )
     }
     if (

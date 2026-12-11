@@ -31,6 +31,19 @@ export const invertQuote = <T extends ProviderResultGenerics>(
     return result
   }
 
+  const originalData = (result.response as { data?: unknown }).data
+  if (!isRecord(originalData)) {
+    return errorResult(result, 'Inversion failed: data must be an object')
+  }
+
+  // Validate before cloning: JSON serialization turns NaN/Infinity into null, which would
+  // otherwise make an invalid quote look like a missing mid and get synthesized.
+  const { bid, ask, mid } = originalData as LwbaData
+  const inputError = validateQuote(bid, ask, mid)
+  if (inputError) {
+    return errorResult(result, inputError)
+  }
+
   let response: TimestampedAdapterResponse<T['Response']>
   try {
     response = cloneResponse(result.response)
@@ -43,19 +56,10 @@ export const invertQuote = <T extends ProviderResultGenerics>(
     return errorResult(result, 'Inversion failed: data must be an object')
   }
 
-  const { bid, ask, mid, bidSize, askSize } = data as LwbaData
-  if (!isPositiveFinite(bid) || !isPositiveFinite(ask)) {
-    return errorResult(result, 'Inversion failed: bid and ask must be finite positive numbers')
-  }
-
-  const providerMid = mid === undefined || mid === null ? undefined : mid
-  if (providerMid !== undefined && !isPositiveFinite(providerMid)) {
-    return errorResult(result, 'Inversion failed: mid must be a finite positive number')
-  }
-
-  const newBid = 1 / ask
-  const newAsk = 1 / bid
-  const newMid = providerMid !== undefined ? 1 / providerMid : (newBid + newAsk) / 2
+  const { bidSize, askSize } = data as LwbaData
+  const newBid = 1 / (ask as number)
+  const newAsk = 1 / (bid as number)
+  const newMid = 1 / (mid as number)
 
   const outputError = validateQuote(newBid, newAsk, newMid)
   if (outputError) {
@@ -63,11 +67,13 @@ export const invertQuote = <T extends ProviderResultGenerics>(
   }
 
   const quote = data as LwbaData
-  quote.bidSize = askSize
-  quote.askSize = bidSize
   quote.bid = newBid
   quote.ask = newAsk
   quote.mid = newMid
+  if (bidSize !== undefined || askSize !== undefined) {
+    quote.bidSize = askSize
+    quote.askSize = bidSize
+  }
 
   return {
     params: result.params,

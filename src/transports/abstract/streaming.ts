@@ -3,6 +3,7 @@ import { EndpointContext } from '../../adapter'
 import { censorLogs, makeLogger } from '../../util'
 import { TypeFromDefinition } from '../../validation/input-params'
 import { SubscriptionTransport } from './subscription'
+import { calculateProviderParamsKey } from './provider-variants'
 import { metrics } from '../../metrics'
 
 const logger = makeLogger('StreamingTransport')
@@ -14,10 +15,14 @@ export type SubscriptionDeltas<T> = {
   /** All the subscriptions that are valid at this point in time */
   desired: T[]
 
-  /** The subscriptions that have not been processed yet (also included in the desired property) */
+  /**
+   * The subscriptions that have not been processed yet.
+   * `new` and `stale` may overlap when bid/ask demand changes for an open provider
+   * subscription; handlers must process `stale` before `new` in that case.
+   */
   new: T[]
 
-  /** Subscriptions that have expired from the subscription set */
+  /** Subscriptions that have expired from the subscription set, or need a forced resubscribe */
   stale: T[]
 }
 
@@ -53,22 +58,47 @@ export abstract class StreamingTransport<
 
     const desiredSubsSet = new Set(desiredSubs.map((s) => JSON.stringify(s)))
     const localSubscriptionsSet = new Set(this.localSubscriptions.map((s) => JSON.stringify(s)))
-    const forceResubscribe = this.variantResolver.consumeBidAskDemandChange()
+    const providerKey = (params: TypeFromDefinition<T['Parameters']>): string =>
+      calculateProviderParamsKey(params as Record<string, unknown>)
+    const changedKeys = this.variantResolver.bidAskDemandChangeKeys()
+    const localKeys = new Set(this.localSubscriptions.map(providerKey))
+    const resubscribeKeys = new Set([...changedKeys].filter((key) => localKeys.has(key)))
 
-    const subscriptions = forceResubscribe
-      ? {
-          desired: desiredSubs,
-          new: desiredSubs,
-          stale: this.localSubscriptions,
-        }
-      : {
-          desired: desiredSubs,
-          new: desiredSubs.filter((s) => !localSubscriptionsSet.has(JSON.stringify(s))),
-          stale: this.localSubscriptions.filter((s) => !desiredSubsSet.has(JSON.stringify(s))),
-        }
+    const newSubscriptions = desiredSubs.filter(
+      (s) => !localSubscriptionsSet.has(JSON.stringify(s)),
+    )
+    const staleSubscriptions = this.localSubscriptions.filter(
+      (s) => !desiredSubsSet.has(JSON.stringify(s)),
+    )
 
-    if (forceResubscribe) {
-      logger.debug('Bid/ask demand changed; forcing a full resubscribe')
+    if (resubscribeKeys.size) {
+      const newKeys = new Set(newSubscriptions.map((s) => JSON.stringify(s)))
+      for (const subscription of desiredSubs) {
+        if (
+          resubscribeKeys.has(providerKey(subscription)) &&
+          !newKeys.has(JSON.stringify(subscription))
+        ) {
+          newSubscriptions.push(subscription)
+          newKeys.add(JSON.stringify(subscription))
+        }
+      }
+      const staleKeys = new Set(staleSubscriptions.map((s) => JSON.stringify(s)))
+      for (const subscription of this.localSubscriptions) {
+        if (
+          resubscribeKeys.has(providerKey(subscription)) &&
+          !staleKeys.has(JSON.stringify(subscription))
+        ) {
+          staleSubscriptions.push(subscription)
+          staleKeys.add(JSON.stringify(subscription))
+        }
+      }
+      logger.debug('Bid/ask demand changed; resubscribing affected provider params')
+    }
+
+    const subscriptions = {
+      desired: desiredSubs,
+      new: newSubscriptions,
+      stale: staleSubscriptions,
     }
 
     logger.debug(
@@ -83,6 +113,9 @@ export abstract class StreamingTransport<
 
     try {
       await this.streamHandler(context, subscriptions)
+      if (changedKeys.size) {
+        this.variantResolver.acknowledgeBidAskDemandChange()
+      }
       this.retryCount = 0
     } catch (error) {
       censorLogs(() => logger.error(error, (error as Error).stack))

@@ -4,7 +4,13 @@ import type {
   TimestampedProviderResult,
 } from '../../util/types'
 import { isRecord } from './config'
-import { cloneResponse, errorResult, isErrorResponse, isPositiveFinite } from './transform'
+import {
+  cloneResponse,
+  errorResult,
+  isErrorResponse,
+  isPositiveFinite,
+  QUOTE_FIELDS,
+} from './transform'
 
 export const invertSingleValue = <T extends ProviderResultGenerics>(
   result: TimestampedProviderResult<T>,
@@ -36,6 +42,11 @@ export const invertSingleValue = <T extends ProviderResultGenerics>(
   }
 
   data['result'] = invertedResult
+  // Inversion without bidAsk is result-only; never expose provider-direction quotes next to
+  // an inverted result.
+  for (const field of QUOTE_FIELDS) {
+    delete data[field]
+  }
   const responseWithResult = response as { result?: unknown }
   responseWithResult.result = invertedResult
 

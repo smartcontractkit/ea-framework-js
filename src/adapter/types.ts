@@ -169,6 +169,9 @@ export interface BaseAdapterEndpointParams<T extends EndpointGenerics> {
   /** Whether the endpoint can emit and preserve bid/ask/mid quote fields. */
   supportsBidAsk?: boolean
 
+  /** Inverter used when a request enables inversion. */
+  inversionTransform?: InversionTransform<T>
+
   /** Inverter used when a request asks for bid/ask quote fields and inversion. */
   bidAskInversionTransform?: InversionTransform<T>
 

@@ -98,14 +98,14 @@ Inversion is opt-in per request and applied on the cache-write path:
 }
 ```
 
-| Endpoint                       | Fields inverted                                                                                       | Notes                                                               |
-| ------------------------------ | ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| `PriceEndpoint` / single-value | `data.result` → `1 / data.result`; top-level `result` mirrored. With `bidAsk: true`, also bid/ask/mid | `data.result` is canonical                                          |
-| `LwbaEndpoint` / quote         | `bid' = 1 / ask`, `ask' = 1 / bid`                                                                    | `mid' = 1 / mid` when provided; otherwise `(1 / ask + 1 / bid) / 2` |
+| Endpoint                       | Fields inverted                                                                                       | Notes                        |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------- | ---------------------------- |
+| `PriceEndpoint` / single-value | `data.result` → `1 / data.result`; top-level `result` mirrored. With `bidAsk: true`, also bid/ask/mid | `data.result` is canonical   |
+| `LwbaEndpoint` / quote         | `bid' = 1 / ask`, `ask' = 1 / bid`, `mid' = 1 / mid`                                                  | Missing/invalid `mid` is 502 |
 
 The endpoint response type selects the inversion behavior; requests only enable or disable it. `PriceEndpoint` inverts only `data.result` unless the request also opts into quote fields with `bidAsk: true`; `LwbaEndpoint` always inverts the full quote.
 
-Inversion is atomic: invalid `bid`/`ask` makes the whole response 502. Provider errors are never inverted. `bidSize`/`askSize` are swapped; size validity belongs to the asset-class policy (OPDATA-9200).
+Inversion is atomic: invalid `bid`/`ask`, or a `result`/`mid` outside the quote, makes the whole response 502. Provider errors are never inverted. `bidSize`/`askSize` are swapped; size validity belongs to the asset-class policy (OPDATA-9200).
 
 `resultValidator` runs after inversion and must accept inverted values. A thrown validator on an inverse result becomes a 502; non-inverse writes are unchanged.
 
@@ -138,15 +138,15 @@ For an inverted forex feed, use the provider-facing pair and add inversion:
 }
 ```
 
-- `bidAsk: true` keeps or produces `data.bid`, `data.ask`, `data.mid`, and the size fields when present.
-- `bidAsk: true` + `inversion.enabled`: inverts both the single value and the full quote (`bid' = 1/ask`, `ask' = 1/bid`, `mid' = 1/mid` or the inverted midpoint).
-- `inversion.enabled` without `bidAsk`: existing single-value behavior. Quote fields are preserved or stripped according to the endpoint's `quoteFieldsMode`.
+- `bidAsk: true` exposes `data.bid`, `data.ask`, `data.mid`, and the size fields when present. `mid` is synthesized from `result` when the provider omits it; if the provider supplies a different `mid`, the response is 502. Missing or inconsistent bid/ask/mid fails closed with 502.
+- `bidAsk: true` + `inversion.enabled`: inverts both the single value and the full quote (`bid' = 1/ask`, `ask' = 1/bid`, `mid' = 1/result`).
+- `inversion.enabled` without `bidAsk`: existing single-value behavior. Quote fields are stripped, so the variant is result-only and never exposes provider-direction quotes next to an inverted result. Use `bidAsk: true` when the feed needs both.
 - `bidAsk` must be boolean. `false` is a no-op; a non-boolean value, an endpoint without quote support, or a transport without quote support returns 400.
 - `bidAsk: true` on an `includes` inverse pair returns 400. Use the provider-facing pair with `inversion` instead. The framework writes the fully inverted observation under the inverse key, and the streams shim passes it through because the provider-facing pair is not an includes inverse.
 - `quoteFieldsMode` controls legacy variants:
   - `preserve` (default): keep whatever the transport emitted. Matches EAs that already expose quote fields, such as ICE.
-  - `opt-in`: strip quote fields unless the request has `bidAsk: true`. Use this for EAs where bid/ask are new, so existing result-only feeds stay byte-identical even when a bid/ask variant shares the same provider pair. Set it on the endpoint, e.g. `new ForexPriceEndpoint({ ..., quoteFieldsMode: 'opt-in' })`.
-- `bidAsk` is part of the cache key and feed ID, so result-only and bid/ask variants have distinct identities. Existing feeds without it are unchanged.
+  - `opt-in`: strip quote fields unless the request has `bidAsk: true`. Use this for EAs where bid/ask are new, so existing result-only feeds stay byte-identical even when a bid/ask variant shares the same provider pair. Set it on the endpoint together with the capability flag, e.g. `new ForexPriceEndpoint({ ..., supportsBidAsk: true, quoteFieldsMode: 'opt-in' })`.
+- `bidAsk` is part of the cache key and feed ID, so result-only and bid/ask variants have distinct identities. Existing feeds without it are unchanged. A native feed that always emits quote fields keeps its existing identity and does not send `bidAsk`; `preserve` keeps the additive fields for all variants.
 - The endpoint must opt in with `supportsBidAsk: true`, and custom transports must set `supportsBidAsk = true`. Otherwise the request returns 400. Transports with `foregroundExecute` and composite transports return 400. A custom `cacheKeyGenerator` returns 400.
 
 ### Cache keys and feed IDs
@@ -158,11 +158,13 @@ For an inverted forex feed, use the provider-facing pair and add inversion:
 ### Transports and rollout
 
 - Subscription transports strip inversion and `bidAsk` config before provider calls, so raw, inverse, and quote variants share one provider subscription.
-- HTTP, WS, and SSE support inversion and bid/ask. Custom transports must set `supportsInversion = true` and/or `supportsBidAsk = true`, and write through `SubscriptionTransport.writeResults`; direct `responseCache.write` calls leave variant requests timing out.
+- HTTP, WS, and SSE support inversion and bid/ask. Custom transports must set `supportsInversion = true` and/or `supportsBidAsk = true`, and write through `SubscriptionTransport.writeResults`; direct `responseCache.write` calls leave variant requests timing out. Custom endpoints can pass `inversionTransform` / `bidAskInversionTransform` in their endpoint params instead of mutating the public field.
 - Transports with `foregroundExecute` return 400 for inversion and bid/ask.
 - With `includes.json`, explicit inversion composes with the includes transform; includes-inverse pairs cancel.
 - Inversion creates a new feed identity. Upgrade writers, then readers, then enable inversion. Older EA builds drop unknown params, so gate jobspec/RDD changes on the deployed version.
 - `inversion` and `bidAsk` are reserved input param names/aliases. An endpoint that declares either name fails startup; rename the param. No current EA uses them as domain params.
+
+See [Inversion / Bid-Ask Downstream Compatibility](./inversion-downstream-compatibility.md) for the full consumer and EA rollout matrix.
 
 ## Request Transforms
 

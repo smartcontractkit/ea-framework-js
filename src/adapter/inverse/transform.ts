@@ -39,7 +39,7 @@ export const errorResult = <T extends ProviderResultGenerics>(
 
 export const cloneResponse = <T>(response: T): T => JSON.parse(JSON.stringify(response)) as T
 
-const QUOTE_FIELDS = ['bid', 'ask', 'mid', 'bidSize', 'askSize'] as const
+export const QUOTE_FIELDS = ['bid', 'ask', 'mid', 'bidSize', 'askSize'] as const
 
 /**
  * Removes quote fields from a response without touching result or any other field.
@@ -54,11 +54,9 @@ export const stripQuoteFields = <T>(response: T): T => {
     return response
   }
 
-  const clone = cloneResponse(response) as { data?: Record<string, unknown> }
-  if (isRecord(clone.data)) {
-    for (const field of QUOTE_FIELDS) {
-      delete clone.data[field]
-    }
+  const stripped = { ...data }
+  for (const field of QUOTE_FIELDS) {
+    delete stripped[field]
   }
-  return clone as T
+  return { ...response, data: stripped } as T
 }

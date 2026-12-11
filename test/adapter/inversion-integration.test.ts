@@ -103,9 +103,10 @@ const useQuoteResponse = (transport: TestTransport): void => {
 }
 
 type AdapterOptions = {
+  endpoint?: 'plain'
   includes?: ConstructorParameters<typeof PriceAdapter>[0]['includes']
   quoteFieldsMode?: 'preserve' | 'opt-in'
-  supportsBidAsk?: boolean
+  supportsBidAsk?: boolean | 'omit'
   cacheKeyGenerator?: () => string
 }
 
@@ -118,12 +119,23 @@ const buildAdapter = (transport: TestTransport, options: AdapterOptions = {}): A
   }
   const config = new AdapterConfig({}, { envDefaultOverrides: cachePollingConfig })
 
+  if (options.endpoint === 'plain') {
+    return new Adapter({
+      name: 'TEST',
+      endpoints: [new AdapterEndpoint<TestGenerics>(endpointParams)],
+      config,
+    })
+  }
+
+  const supportsBidAsk =
+    options.supportsBidAsk === 'omit' ? undefined : (options.supportsBidAsk ?? true)
+
   return new PriceAdapter({
     name: 'TEST',
     endpoints: [
       new PriceEndpoint<TestGenerics>({
         ...endpointParams,
-        supportsBidAsk: options.supportsBidAsk ?? true,
+        ...(supportsBidAsk === undefined ? {} : { supportsBidAsk }),
         ...(options.quoteFieldsMode ? { quoteFieldsMode: options.quoteFieldsMode } : {}),
       }),
     ],
@@ -201,7 +213,7 @@ test.serial('bidAsk modes produce the expected cache entries', async (t) => {
       mode: 'preserve',
       params: withInversion(btcUsd),
       expectedResult: 1 / 1.1,
-      expectedBid: 1,
+      expectedBid: undefined,
     },
   ]
 
@@ -219,8 +231,53 @@ test.serial('bidAsk modes produce the expected cache entries', async (t) => {
 
     t.is(cached?.result, item.expectedResult, item.name)
     t.is(data['bid'], item.expectedBid, item.name)
+    t.false(
+      transport.providerEntries.some((entry) => 'bidAsk' in entry),
+      item.name,
+    )
     await testAdapter.api.close()
   }
+})
+
+test.serial('bidAsk validates quotes before caching', async (t) => {
+  const transport = new TestTransport()
+  transport.providerResponse = {
+    data: { result: 1.3, bid: 1, ask: 1.2, mid: 1.1 },
+    result: 1.3,
+    timestamps,
+  } as unknown as TimestampedProviderResult<TestGenerics>['response']
+  const testAdapter = await TestAdapter.startWithMockedCache(
+    buildAdapter(transport),
+    t.context as TestContext,
+  )
+
+  await testAdapter.request({ endpoint: 'test', ...withBidAsk(btcUsd) })
+
+  const cached = await getCached(testAdapter.mockCache, transport, withBidAsk(btcUsd))
+  t.is(cached?.statusCode, 502)
+  t.true(cached?.errorMessage?.includes('Quote validation failed'))
+})
+
+test.serial('provider errors fan out to raw and inverse keys', async (t) => {
+  const transport = new TestTransport()
+  transport.providerResponse = {
+    statusCode: 502,
+    errorMessage: 'provider error',
+    timestamps,
+  }
+  const testAdapter = await TestAdapter.startWithMockedCache(
+    buildAdapter(transport),
+    t.context as TestContext,
+  )
+
+  await testAdapter.request({ endpoint: 'test', ...btcUsd })
+  await testAdapter.request({ endpoint: 'test', ...withInversion(btcUsd) })
+
+  const rawCached = await getCached(testAdapter.mockCache, transport, btcUsd)
+  const inverseCached = await getCached(testAdapter.mockCache, transport, withInversion(btcUsd))
+  t.is(rawCached?.statusCode, 502)
+  t.is(inverseCached?.statusCode, 502)
+  t.is(inverseCached?.errorMessage, rawCached?.errorMessage)
 })
 
 test.serial(
@@ -292,6 +349,27 @@ test.serial('unsupported inversion and bidAsk requests fail closed with 400', as
       message: 'does not support bidAsk',
     },
     {
+      name: 'price endpoint default',
+      transport: new TestTransport(),
+      options: { supportsBidAsk: 'omit' },
+      params: withBidAsk(btcUsd),
+      message: 'does not support bidAsk',
+    },
+    {
+      name: 'plain endpoint inversion',
+      transport: new TestTransport(),
+      options: { endpoint: 'plain' },
+      params: withInversion(btcUsd),
+      message: 'does not support inversion',
+    },
+    {
+      name: 'bidAsk custom key',
+      transport: new TestTransport(),
+      options: { cacheKeyGenerator: () => 'custom-key' },
+      params: withBidAsk(btcUsd),
+      message: 'cannot use bidAsk with a custom cacheKeyGenerator',
+    },
+    {
       name: 'transport without bidAsk',
       transport: withoutSupport('supportsBidAsk'),
       params: withBidAsk(btcUsd),
@@ -312,7 +390,7 @@ test.serial('unsupported inversion and bidAsk requests fail closed with 400', as
 })
 
 test.serial('reserved inversion and bidAsk input params fail startup', async (t) => {
-  for (const name of ['inversion', 'bidAsk']) {
+  for (const name of ['inversion', 'bidAsk', 'BidAsk']) {
     const domainInputParameters = new InputParameters({
       base: { type: 'string', description: 'base', required: true },
       quote: { type: 'string', description: 'quote', required: true },
@@ -331,7 +409,7 @@ test.serial('reserved inversion and bidAsk input params fail startup', async (t)
     })
 
     await t.throwsAsync(TestAdapter.start(adapter, t.context as TestContext), {
-      message: new RegExp(`reserved name/alias "${name}"`),
+      message: new RegExp(`reserved name/alias "${name}"`, 'i'),
     })
   }
 })

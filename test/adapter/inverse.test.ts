@@ -148,6 +148,14 @@ test('single-value inversion inverts valid results and rejects invalid results w
   t.is((input.response as { result: number }).result, 4)
   t.is((input.response as { data: { result: number } }).data.result, 4)
 
+  const withQuotes = singleValue(4)
+  ;(withQuotes.response as { data: Record<string, unknown> }).data['bid'] = 3
+  const stripped = invertSingleValue(withQuotes)
+  t.false(isError(stripped))
+  if (!isError(stripped)) {
+    t.false('bid' in (stripped.response as { data: Record<string, unknown> }).data)
+  }
+
   const missingData = singleValue(4)
   delete (missingData.response as { data?: unknown }).data
   const nullResult = singleValue(4)
@@ -193,7 +201,7 @@ test('inversion transforms leave provider errors unchanged', (t) => {
   t.is(invertPriceQuote(priceQuoteInput), priceQuoteInput)
 })
 
-test('quote inversion swaps bid/ask, swaps sizes and synthesizes a missing mid', (t) => {
+test('quote inversion swaps bid/ask, swaps sizes and requires a valid mid', (t) => {
   const output = invertQuote(quote(1, 1.2, { mid: 1.1, bidSize: 10, askSize: 20 }))
   t.false(isError(output))
   if (!isError(output)) {
@@ -204,15 +212,6 @@ test('quote inversion swaps bid/ask, swaps sizes and synthesizes a missing mid',
     t.is(data['bidSize'], 20)
     t.is(data['askSize'], 10)
     t.false('midSource' in data)
-  }
-
-  for (const mid of [undefined, null]) {
-    const synthesized = invertQuote(quote(1, 1.2, { mid }))
-    t.false(isError(synthesized))
-    if (!isError(synthesized)) {
-      const data = (synthesized.response as { data: LwbaResponseDataFields['Data'] }).data
-      t.is(data.mid, (1 / 1.2 + 1) / 2)
-    }
   }
 })
 
@@ -230,6 +229,9 @@ test('quote inversion rejects invalid quotes and overflow with 502', (t) => {
     ['mid below bid', quote(1, 1.2, { mid: 0.9 })],
     ['non-finite ask', quote(1, Number.NaN, { mid: 1.1 })],
     ['infinite bid', quote(Number.POSITIVE_INFINITY, 1.2, { mid: 1.1 })],
+    ['missing mid', quote(1, 1.2)],
+    ['null mid', quote(1, 1.2, { mid: null })],
+    ['non-finite mid', quote(1, 1.2, { mid: Number.NaN })],
     ['overflowing inverse', quote(Number.MIN_VALUE, Number.MIN_VALUE, { mid: Number.MIN_VALUE })],
     ['missing ask', missingAsk],
     ['non-object data', malformedData],
@@ -266,7 +268,7 @@ test('price quote inversion inverts result and quote fields and swaps sizes', (t
   t.false(isError(withoutMid))
   if (!isError(withoutMid)) {
     const data = (withoutMid.response as { data: PriceQuoteGenerics['Response']['Data'] }).data
-    t.is(data.mid, (1 / 1.2 + 1) / 2)
+    t.is(data.mid, 1 / 1.1)
   }
 
   const inputData = (input.response as { data: PriceQuoteGenerics['Response']['Data'] }).data
@@ -279,6 +281,15 @@ test('price quote validation rejects missing or inconsistent quote fields', (t) 
   const valid = priceQuote(1.1, { bid: 1, ask: 1.2, mid: 1.1 })
   t.is(validatePriceQuote(valid), valid)
 
+  const missingMid = priceQuote(1.1, { bid: 1, ask: 1.2 })
+  const synthesized = validatePriceQuote(missingMid)
+  t.false(isError(synthesized))
+  if (!isError(synthesized)) {
+    const data = (synthesized.response as { data: PriceQuoteGenerics['Response']['Data'] }).data
+    t.is(data.mid, 1.1)
+  }
+  t.false('mid' in (missingMid.response as { data: Record<string, unknown> }).data)
+
   const missingData = priceQuote(1.1, { bid: 1, ask: 1.2 })
   delete (missingData.response as { data?: unknown }).data
 
@@ -288,6 +299,7 @@ test('price quote validation rejects missing or inconsistent quote fields', (t) 
     ['negative ask', priceQuote(1.1, { bid: 1, ask: -1.2, mid: 1.1 })],
     ['crossed quote', priceQuote(1.1, { bid: 1.2, ask: 1, mid: 1.1 })],
     ['mid outside quote', priceQuote(1.1, { bid: 1, ask: 1.2, mid: 1.3 })],
+    ['mid differs from result', priceQuote(1.1, { bid: 1, ask: 1.2, mid: 1.11 })],
     ['result outside quote', priceQuote(1.3, { bid: 1, ask: 1.2, mid: 1.1 })],
     ['non-finite bid', priceQuote(1.1, { bid: Number.NaN, ask: 1.2, mid: 1.1 })],
     ['missing data', missingData],
@@ -355,6 +367,29 @@ const buildCache = ({
   return { cache, responseCache }
 }
 
+test.serial('raw validator throws become 502 without dropping variants', async (t) => {
+  const { cache, responseCache } = buildCache({
+    resultValidator: (result) => {
+      if (!hasInversionEnabled(result.params)) {
+        throw new Error('raw validator boom')
+      }
+      return result
+    },
+  })
+
+  await responseCache.write('test', [
+    providerResult(rawParams, 4),
+    providerResult(inverseParams, 4),
+  ])
+
+  const rawCached = await cache.get(responseCache.getCacheKey('test', rawParams))
+  const inverseCached = await cache.get(responseCache.getCacheKey('test', inverseParams))
+
+  t.is((rawCached as { statusCode: number }).statusCode, 502)
+  t.true((rawCached as { errorMessage: string }).errorMessage.includes('raw validator boom'))
+  t.is((inverseCached as { result: number }).result, 0.25)
+})
+
 test.serial(
   'raw and inverse variants use different keys and only invert configured entries',
   async (t) => {
@@ -405,6 +440,16 @@ test.serial('variant failures become 502 without affecting the raw variant', asy
         return result
       },
       expectedMessage: 'could not be cloned',
+    },
+    {
+      name: 'transform throw',
+      params: inverseParams,
+      configure: (responseCache) => {
+        responseCache.inversionTransform = () => {
+          throw new Error('transform boom')
+        }
+      },
+      expectedMessage: 'transform boom',
     },
     {
       name: 'result validator throw',

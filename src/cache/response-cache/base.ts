@@ -126,7 +126,18 @@ export abstract class ResponseCache<
             : `Inversion failed: endpoint "${this.endpointName}" transport "${transportName}" has no inversion transform`,
         )
       }
-      return transform(result)
+      try {
+        return transform(result)
+      } catch (error) {
+        const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+        const safeDetail = censor(detail, CensorList.getAll()) ?? detail
+        censorLogs(() => logger.warn(`Inversion transform threw: ${safeDetail}`))
+        return inversionError(
+          result.params,
+          result.response.timestamps,
+          `Inversion failed: transform threw: ${safeDetail}`,
+        )
+      }
     })
 
     return this._write(transportName, this.validateResults(transformed))
@@ -139,16 +150,18 @@ export abstract class ResponseCache<
     }
 
     return results.map((result) => {
-      if (!hasInversionEnabled(result.params)) {
-        return resultValidator(result)
-      }
       if (result.response.errorMessage) {
         return result
       }
 
-      // Keep cache identity stable if the validator mutates params.
-      const params = structuredClone(result.params)
+      let params = result.params
       try {
+        if (!hasInversionEnabled(result.params)) {
+          return resultValidator(result)
+        }
+
+        // Keep cache identity stable if the validator mutates params.
+        params = structuredClone(result.params)
         const validated = resultValidator({ ...result, params: structuredClone(params) })
         return { params, response: validated.response }
       } catch (error) {

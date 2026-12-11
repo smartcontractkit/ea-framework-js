@@ -4,8 +4,11 @@
  */
 import type { TransportGenerics } from '..'
 import { hasBidAskEnabled, hasInversionEnabled, toProviderParams } from '../../adapter/inverse'
+import { censorLogs, makeLogger } from '../../util'
 import type { TimestampedProviderResult } from '../../util/types'
 import type { TypeFromDefinition } from '../../validation/input-params'
+
+const logger = makeLogger('ProviderVariantResolver')
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -36,16 +39,18 @@ export const calculateProviderParamsKey = (params: Record<string, unknown>): str
 export class ProviderVariantResolver<T extends TransportGenerics> {
   private variants = new Map<string, TypeFromDefinition<T['Parameters']>[]>()
   private bidAskKeys = new Set<string>()
+  private appliedBidAskKeys = new Set<string>()
   private bidAskDemandChanged = false
+  private providerKeys = new Set<string>()
+  private unmatchedKeys = new Set<string>()
 
   group(entries: TypeFromDefinition<T['Parameters']>[]): TypeFromDefinition<T['Parameters']>[] {
-    const previousBidAskKeys = new Set(this.bidAskKeys)
     const hasInversion = entries.some((entry) => hasInversionEnabled(entry))
     const hasBidAsk = entries.some((entry) => hasBidAskEnabled(entry))
 
     if (!hasInversion && !hasBidAsk) {
       this.reset()
-      this.setBidAskDemandChanged(previousBidAskKeys)
+      this.setBidAskDemandChanged()
       return entries
     }
 
@@ -61,6 +66,7 @@ export class ProviderVariantResolver<T extends TransportGenerics> {
     }, new Map<string, TypeFromDefinition<T['Parameters']>[]>())
 
     this.reset()
+    this.providerKeys = new Set(groups.keys())
 
     const result = Array.from(groups, ([key, group]) => {
       const hasInversionVariant = group.some((entry) => hasInversionEnabled(entry))
@@ -78,25 +84,53 @@ export class ProviderVariantResolver<T extends TransportGenerics> {
       >
     })
 
-    this.setBidAskDemandChanged(previousBidAskKeys)
+    this.setBidAskDemandChanged()
     return result
   }
 
   /**
+   * Whether bid/ask demand differs from the last demand acknowledged by the transport.
+   * Streaming transports check this before resubscribing and acknowledge only after the
+   * resubscribe succeeds, so a failed attempt is retried.
+   */
+  hasBidAskDemandChange(): boolean {
+    return this.bidAskDemandChanged
+  }
+
+  /** Marks the current bid/ask demand as successfully applied. */
+  acknowledgeBidAskDemandChange(): void {
+    this.appliedBidAskKeys = new Set(this.bidAskKeys)
+    this.bidAskDemandChanged = false
+  }
+
+  /**
+   * Provider keys whose bid/ask demand differs from the last acknowledged demand.
+   * Streaming transports resubscribe only these keys instead of every open subscription.
+   */
+  bidAskDemandChangeKeys(): Set<string> {
+    return new Set(
+      [...this.bidAskKeys, ...this.appliedBidAskKeys].filter(
+        (key) => this.bidAskKeys.has(key) !== this.appliedBidAskKeys.has(key),
+      ),
+    )
+  }
+
+  /**
    * Returns true exactly once per change in which provider pairs want bid/ask.
-   * Streaming transports use this to force a resubscribe when quote fields start or stop
-   * being requested for an already-open provider subscription.
+   * Prefer `hasBidAskDemandChange` + `acknowledgeBidAskDemandChange` when the caller can fail.
    */
   consumeBidAskDemandChange(): boolean {
     const changed = this.bidAskDemandChanged
-    this.bidAskDemandChanged = false
+    if (changed) {
+      this.acknowledgeBidAskDemandChange()
+    }
     return changed
   }
 
-  private setBidAskDemandChanged(previous: Set<string>): void {
+  private setBidAskDemandChanged(): void {
     this.bidAskDemandChanged =
-      previous.size !== this.bidAskKeys.size ||
-      [...previous].some((key) => !this.bidAskKeys.has(key))
+      this.appliedBidAskKeys.size !== this.bidAskKeys.size ||
+      [...this.appliedBidAskKeys].some((key) => !this.bidAskKeys.has(key))
   }
 
   /**
@@ -118,8 +152,10 @@ export class ProviderVariantResolver<T extends TransportGenerics> {
       const variants = this.variants.get(key)
 
       if (!variants) {
+        this.warnUnmatched(key)
         return [result]
       }
+      this.unmatchedKeys.delete(key)
 
       const seen = new Set<string>()
       return variants
@@ -141,5 +177,24 @@ export class ProviderVariantResolver<T extends TransportGenerics> {
   private reset(): void {
     this.variants.clear()
     this.bidAskKeys.clear()
+    this.providerKeys.clear()
+  }
+
+  /**
+   * A transport that rebuilds result params instead of echoing subscription params would
+   * otherwise leave the variant cache entries empty until the request times out. Log once per
+   * unknown key so the mismatch is diagnosable.
+   */
+  private warnUnmatched(key: string): void {
+    if (this.providerKeys.has(key) || this.unmatchedKeys.has(key)) {
+      return
+    }
+    this.unmatchedKeys.add(key)
+    const detail = key.length > 200 ? `${key.slice(0, 200)}...` : key
+    censorLogs(() =>
+      logger.warn(
+        `Provider result params do not match any active subscription; variants will not be written: ${detail}`,
+      ),
+    )
   }
 }
