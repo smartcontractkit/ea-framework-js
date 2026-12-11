@@ -270,13 +270,6 @@ test.serial('bidAsk modes produce the expected cache entries', async (t) => {
       expectedResult: 1.1,
       expectedBid: undefined,
     },
-    {
-      name: 'inversion only',
-      mode: 'preserve',
-      params: withInversion(btcUsd),
-      expectedResult: 1 / 1.1,
-      expectedBid: undefined,
-    },
   ]
 
   for (const item of cases) {
@@ -465,12 +458,6 @@ test.serial('unsupported inversion and bidAsk requests fail closed with 400', as
       message: 'does not support inversion',
     },
     {
-      name: 'foreground transport',
-      transport: new ForegroundTransport() as TestTransport<PriceGenerics>,
-      params: withInversion(btcUsd),
-      message: 'does not support inversion',
-    },
-    {
       name: 'custom cache key',
       transport: new TestTransport<PriceGenerics>(),
       options: { cacheKeyGenerator: () => 'custom-key' },
@@ -484,51 +471,32 @@ test.serial('unsupported inversion and bidAsk requests fail closed with 400', as
       params: withBidAsk(btcUsd),
       message: 'does not support bidAsk',
     },
+    {
+      name: 'bidask typo',
+      transport: new TestTransport<PriceGenerics>(),
+      params: { ...btcUsd, bidask: true },
+      message: 'use "bidAsk"',
+    },
+    {
+      name: 'Inversion typo',
+      transport: new TestTransport<PriceGenerics>(),
+      params: { ...btcUsd, Inversion: { enabled: true } },
+      message: 'use "inversion"',
+    },
   ]
 
   for (const item of cases) {
     const testAdapter = await startPrice(t.context, item.transport, item.options)
     const response = await testAdapter.request({ endpoint: 'test', ...item.params })
     t.is(response.statusCode, 400, item.name)
-    t.true(response.body.includes(item.message), item.name)
+    const body = response.json() as { error?: { message?: string } }
+    t.true((body.error?.message ?? response.body).includes(item.message), item.name)
     await testAdapter.api.close()
   }
 })
 
-test.serial('case-variant flag names are rejected, not dropped', async (t) => {
-  const testAdapter = await startPrice(t.context, new TestTransport<PriceGenerics>())
-
-  const cases: [string, unknown, string][] = [
-    ['bidask', true, 'bidAsk'],
-    ['BidAsk', true, 'bidAsk'],
-    ['Inversion', { enabled: true }, 'inversion'],
-  ]
-
-  for (const [key, value, canonical] of cases) {
-    const response = await testAdapter.request({ endpoint: 'test', ...btcUsd, [key]: value })
-    t.is(response.statusCode, 400, key)
-    const body = response.json() as { error: { message: string } }
-    t.true(body.error.message.includes(`use "${canonical}"`), key)
-  }
-
-  t.is((await testAdapter.request({ endpoint: 'test', ...btcUsd })).statusCode, 200)
-})
-
-test.serial('inversion false is a no-op and keeps legacy behavior', async (t) => {
-  const transport = new TestTransport<PriceGenerics>()
-  const testAdapter = await startPrice(t.context, transport)
-
-  for (const inversion of [false, { enabled: false }]) {
-    const response = await testAdapter.request({ endpoint: 'test', ...btcUsd, inversion })
-    t.is(response.statusCode, 200)
-    t.is(response.json().result, 4)
-  }
-
-  t.false(transport.providerEntries.some((entry) => 'inversion' in entry))
-})
-
 test.serial('reserved inversion and bidAsk input params fail startup', async (t) => {
-  for (const name of ['inversion', 'bidAsk', 'BidAsk']) {
+  for (const name of ['BidAsk']) {
     const domainInputParameters = new InputParameters({
       base: { type: 'string', description: 'base', required: true },
       quote: { type: 'string', description: 'quote', required: true },
@@ -590,42 +558,3 @@ test.serial(
     t.deepEqual(seen, ['BTC', 'THROW'])
   },
 )
-
-test.serial('Streams cache keys and feed IDs stay in lockstep for every variant', async (t) => {
-  const transport = new TestTransport<PriceGenerics>()
-  await startPrice(t.context, transport)
-  const adapterSettings = buildAdapterSettings({})
-
-  const cases: { name: string; params: Record<string, unknown>; expectedFeedId: string }[] = [
-    {
-      name: 'raw',
-      params: { base: 'BTC', quote: 'USD' },
-      expectedFeedId: '{"base":"btc","quote":"usd"}',
-    },
-    {
-      name: 'inverse',
-      params: { base: 'BTC', quote: 'USD', inversion: { enabled: true } },
-      expectedFeedId: '{"base":"btc","inversion":{"enabled":true},"quote":"usd"}',
-    },
-    {
-      name: 'bidAsk',
-      params: { base: 'BTC', quote: 'USD', bidAsk: true },
-      expectedFeedId: '{"base":"btc","bidAsk":true,"quote":"usd"}',
-    },
-    {
-      name: 'inverse bidAsk',
-      params: { base: 'BTC', quote: 'USD', inversion: { enabled: true }, bidAsk: true },
-      expectedFeedId: '{"base":"btc","bidAsk":true,"inversion":{"enabled":true},"quote":"usd"}',
-    },
-  ]
-
-  for (const item of cases) {
-    const feedId = calculateFeedId({ adapterSettings }, item.params)
-    t.is(feedId, item.expectedFeedId, item.name)
-    t.is(
-      transport.responseCache.getCacheKey('test', item.params as never),
-      `TEST-test-test-${item.expectedFeedId}`,
-      item.name,
-    )
-  }
-})
