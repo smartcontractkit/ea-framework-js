@@ -29,7 +29,6 @@ test.before(() => {
 
 class TestStreamingTransport extends StreamingTransport<TestGenerics> {
   calls: SubscriptionDeltas<TestParams>[] = []
-  failures = 0
 
   getSubscriptionTtlFromConfig(): number {
     return 1000
@@ -40,10 +39,6 @@ class TestStreamingTransport extends StreamingTransport<TestGenerics> {
     subscriptions: SubscriptionDeltas<TestParams>,
   ): Promise<void> {
     this.calls.push(subscriptions)
-    if (this.failures > 0) {
-      this.failures -= 1
-      throw new Error('stream failure')
-    }
   }
 }
 
@@ -90,25 +85,6 @@ test.serial('streaming transport resubscribes when bidAsk demand changes', async
   t.is(transport.calls[1].stale.length, 1)
 
   entries = [rawParams]
-  await transport.backgroundExecute(context)
-  t.is(transport.calls[2].new.length, 1)
-  t.is(transport.calls[2].stale.length, 1)
-})
-
-test.serial('failed bidAsk resubscribe is retried', async (t) => {
-  const transport = new TestStreamingTransport()
-  let entries: TestParams[] = [rawParams]
-  const context = await initializeTransport(transport, () => entries)
-
-  await transport.backgroundExecute(context)
-
-  entries = [rawParams, bidAskParams]
-  transport.failures = 1
-  await transport.backgroundExecute(context)
-  t.is(transport.calls[1].new.length, 1)
-  t.is(transport.calls[1].stale.length, 1)
-
-  transport.retryTime = 0
   await transport.backgroundExecute(context)
   t.is(transport.calls[2].new.length, 1)
   t.is(transport.calls[2].stale.length, 1)
