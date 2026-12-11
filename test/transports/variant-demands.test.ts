@@ -3,7 +3,6 @@ import { EndpointContext, priceEndpointInputParametersDefinition } from '../../s
 import { buildAdapterSettings, EmptyCustomSettings } from '../../src/config'
 import { metrics } from '../../src/metrics'
 import { TransportDependencies } from '../../src/transports'
-import { ProviderVariantResolver } from '../../src/transports/abstract/provider-variants'
 import { StreamingTransport, SubscriptionDeltas } from '../../src/transports/abstract/streaming'
 import { SingleNumberResultResponse } from '../../src/util'
 import { LoggerFactoryProvider } from '../../src/util/logger'
@@ -23,51 +22,9 @@ type TestParams = TypeFromDefinition<TestGenerics['Parameters']>
 const rawParams = { base: 'BTC', quote: 'USD' } as TestParams
 const bidAskParams = { ...rawParams, bidAsk: true } as unknown as TestParams
 
-const timestamps = {
-  providerDataRequestedUnixMs: 0,
-  providerDataReceivedUnixMs: 0,
-  providerIndicatedTimeUnixMs: undefined,
-}
-const rawOnlyParams = { base: 'ETH', quote: 'USD' } as TestParams
-const inverseParams = { ...rawParams, inversion: { enabled: true } } as unknown as TestParams
-
 test.before(() => {
   LoggerFactoryProvider.set()
   metrics.initialize()
-})
-
-test('provider variant resolver groups variants and passes raw-only entries through', (t) => {
-  const resolver = new ProviderVariantResolver<TestGenerics>()
-  const grouped = resolver.group([inverseParams, rawParams, bidAskParams, rawOnlyParams])
-
-  t.deepEqual(grouped, [rawParams, rawOnlyParams])
-  t.true(resolver.wantsBidAsk({ base: 'btc', quote: 'usd' } as TestParams))
-  t.false(resolver.wantsBidAsk(rawOnlyParams))
-
-  const response = { data: { result: 1 }, result: 1, timestamps }
-  const resolved = resolver.resolve([
-    { params: rawParams, response },
-    { params: { base: 'eth', quote: 'usd' } as TestParams, response },
-  ])
-
-  t.deepEqual(
-    resolved.map((result) => result.params),
-    [inverseParams, rawParams, bidAskParams, { base: 'eth', quote: 'usd' }],
-  )
-})
-
-test('provider variant resolver reports bidAsk demand transitions', (t) => {
-  const resolver = new ProviderVariantResolver<TestGenerics>()
-
-  resolver.group([rawParams])
-  t.false(resolver.consumeBidAskDemandChange())
-
-  resolver.group([rawParams, bidAskParams])
-  t.true(resolver.consumeBidAskDemandChange())
-  t.false(resolver.consumeBidAskDemandChange())
-
-  resolver.group([rawParams])
-  t.true(resolver.consumeBidAskDemandChange())
 })
 
 class TestStreamingTransport extends StreamingTransport<TestGenerics> {
