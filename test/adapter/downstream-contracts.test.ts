@@ -27,7 +27,7 @@ import {
   priceEndpointInputParametersDefinition,
   lwbaEndpointInputParametersDefinition,
 } from '../../src/adapter'
-import { invertSingleValue } from '../../src/adapter/inverse'
+import { invertSingleValue, validatePriceQuote } from '../../src/adapter/inverse'
 import { calculateFeedId } from '../../src/cache'
 import { AdapterConfig, buildAdapterSettings, EmptyCustomSettings } from '../../src/config'
 import { metrics } from '../../src/metrics'
@@ -304,6 +304,21 @@ test.serial('custom AdapterEndpoint can supply inversionTransform as a param', a
 
   t.is(response.statusCode, 200)
   t.is(response.json().result, 0.25)
+})
+
+test('mid-only provider quotes are rejected until the EA synthesizes bid/ask', (t) => {
+  const result = validatePriceQuote({
+    params: { base: 'BTC', quote: 'USD' },
+    response: {
+      data: { result: 1.1, mid: 1.1 },
+      result: 1.1,
+      timestamps,
+    },
+  } as unknown as TimestampedProviderResult<PriceGenerics>)
+
+  const response = result.response as { statusCode?: number; errorMessage?: string }
+  t.is(response.statusCode, 502)
+  t.true(response.errorMessage?.includes('bid and ask must be finite positive numbers'))
 })
 
 test.serial('Streams cache keys and feed IDs stay in lockstep for every variant', async (t) => {
