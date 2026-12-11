@@ -19,6 +19,12 @@ export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
 export const validateInversionRequestConfig = (config: unknown): InversionRequestConfig => {
+  // `inversion: false` is a no-op, matching `bidAsk: false`. The object form remains
+  // `{ enabled: boolean }`; anything else is rejected.
+  if (config === false) {
+    return { enabled: false }
+  }
+
   if (!isRecord(config)) {
     throw new AdapterInputError({
       statusCode: 400,

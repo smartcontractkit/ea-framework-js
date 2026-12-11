@@ -151,17 +151,18 @@ For an inverted forex feed, use the provider-facing pair and add inversion:
 
 ### Cache keys and feed IDs
 
-- No `inversion`, or `enabled: false`: existing key, feed ID, and `includes.json` behavior. `inversion: null` is rejected.
+- No `inversion`, `inversion: false`, or `enabled: false`: existing key, feed ID, and `includes.json` behavior. `inversion: null` is rejected.
+- Missing or misnamed flags are not silently ignored: `bidask`, `BidAsk`, `Inversion` and other case variants return 400. Use `inversion` and `bidAsk` exactly.
 - Enabled: `inversion.enabled` is part of params, so raw and inverse variants have distinct keys and feed IDs.
 - Custom `cacheKeyGenerator`: 400, because the custom key may not distinguish variants.
 
 ### Transports and rollout
 
-- Subscription transports strip inversion and `bidAsk` config before provider calls, so raw, inverse, and quote variants share one provider subscription.
+- Subscription transports strip inversion and `bidAsk` config before provider calls, so raw, inverse, and quote variants share one provider subscription. Flagged entries are written to a separate Redis subscription set so older writer pods, which only read the base set, never consume them; the transport's `getAll()` returns the union so TTL refreshes and metrics still see both.
 - HTTP, WS, and SSE support inversion and bid/ask. Custom transports must set `supportsInversion = true` and/or `supportsBidAsk = true`, and write through `SubscriptionTransport.writeResults`; direct `responseCache.write` calls leave variant requests timing out. Custom endpoints can pass `inversionTransform` / `bidAskInversionTransform` in their endpoint params instead of mutating the public field.
 - Transports with `foregroundExecute` return 400 for inversion and bid/ask.
-- With `includes.json`, explicit inversion composes with the includes transform; includes-inverse pairs cancel.
-- Inversion creates a new feed identity. Upgrade writers, then readers, then enable inversion. Older EA builds drop unknown params, so gate jobspec/RDD changes on the deployed version.
+- With `includes.json`, explicit inversion composes with the includes transform; includes-inverse pairs cancel, so `inversion` on a display-inverse pair returns the provider-facing value. `bidAsk` on an includes-inverse pair returns 400. Use the provider-facing pair for explicit inversion.
+- Inversion creates a new feed identity. Upgrade all readers before enabling flags; the separate subscription set protects older writers during the rollout. Older EA builds drop unknown params, so gate jobspec/RDD changes on the deployed version and preflight behavior, not version strings.
 - `inversion` and `bidAsk` are reserved input param names/aliases. An endpoint that declares either name fails startup; rename the param. No current EA uses them as domain params.
 
 See [Inversion / Bid-Ask Downstream Compatibility](./inversion-downstream-compatibility.md) for the full consumer and EA rollout matrix.

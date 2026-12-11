@@ -175,6 +175,46 @@ test.serial(
   },
 )
 
+test.serial(
+  'no-flag writes skip the validator for error results and isolate validator throws',
+  async (t) => {
+    const transport = priceTransport(priceSuccess({ result: 4 }))
+    const testAdapter = await startPriceAdapter(t.context as TestContext, transport)
+    const seen: string[] = []
+    transport.responseCache.resultValidator = (result) => {
+      const params = result.params as { base?: string }
+      seen.push(params.base ?? '')
+      if (params.base === 'THROW') {
+        throw new Error('validator boom')
+      }
+      return result
+    }
+
+    const okParams = { base: 'BTC', quote: 'USD' }
+    const errorParams = { base: 'ERR', quote: 'USD' }
+    const throwingParams = { base: 'THROW', quote: 'USD' }
+    await transport.responseCache.write(transport.name, [
+      { params: okParams as never, response: priceSuccess({ result: 4 }) },
+      {
+        params: errorParams as never,
+        response: { statusCode: 502, errorMessage: 'provider error', timestamps },
+      } as TimestampedProviderResult<PriceGenerics>,
+      { params: throwingParams as never, response: priceSuccess({ result: 5 }) },
+    ])
+
+    const ok = await getCached(testAdapter.mockCache, transport, okParams)
+    const error = await getCached(testAdapter.mockCache, transport, errorParams)
+    const throwing = await getCached(testAdapter.mockCache, transport, throwingParams)
+
+    t.is((ok as { result: number }).result, 4)
+    t.is((error as { statusCode: number }).statusCode, 502)
+    t.is((error as { errorMessage: string }).errorMessage, 'provider error')
+    t.is((throwing as { statusCode: number }).statusCode, 502)
+    t.true((throwing as { errorMessage: string }).errorMessage.includes('validator boom'))
+    t.deepEqual(seen, ['BTC', 'THROW'])
+  },
+)
+
 test.serial('LwbaEndpoint raw response is unchanged', async (t) => {
   const transport = lwbaTransport(lwbaSuccess({ bid: 1, mid: 1.1, ask: 1.2 }))
   const adapter = new Adapter({

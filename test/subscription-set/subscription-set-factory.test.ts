@@ -1,9 +1,12 @@
 import test from 'ava'
 import Redis from 'ioredis'
 import { buildAdapterSettings } from '../../src/config'
-import { LoggerFactoryProvider, SubscriptionSetFactory } from '../../src/util'
+import {
+  LoggerFactoryProvider,
+  SubscriptionSetFactory,
+  VariantSubscriptionSet,
+} from '../../src/util'
 import { ExpiringSortedSet } from '../../src/util/subscription-set/expiring-sorted-set'
-import { RedisSubscriptionSet } from '../../src/util/subscription-set/redis-sorted-set'
 import { RedisMock } from '../../src/util/testing-utils'
 
 test.before(() => {
@@ -23,9 +26,41 @@ test('subscription set factory (redis cache)', async (t) => {
   const config = buildAdapterSettings({})
   const factory = new SubscriptionSetFactory(config, 'test', new RedisMock() as unknown as Redis)
   const subscriptionSet = factory.buildSet('test', 'test')
-  t.is(subscriptionSet instanceof RedisSubscriptionSet, true)
+  t.is(subscriptionSet instanceof VariantSubscriptionSet, true)
   const value = subscriptionSet.get('testKey')
   t.is(value, undefined)
+})
+
+test('variant subscription set keeps flagged entries out of the base set', async (t) => {
+  const base = new ExpiringSortedSet<Record<string, unknown>>(10)
+  const variant = new ExpiringSortedSet<Record<string, unknown>>(10)
+  const subscriptionSet = new VariantSubscriptionSet(base, variant)
+
+  const raw = { base: 'USD', quote: 'JPY' }
+  const inverse = { base: 'USD', quote: 'JPY', inversion: { enabled: true } }
+  const bidAsk = { base: 'USD', quote: 'JPY', bidAsk: true }
+
+  await subscriptionSet.add(raw, 10000, 'raw')
+  await subscriptionSet.add(inverse, 10000, 'inverse')
+  await subscriptionSet.add(bidAsk, 10000, 'bidAsk')
+
+  t.deepEqual(await base.getAll(), [raw])
+  t.deepEqual(await variant.getAll(), [inverse, bidAsk])
+  t.deepEqual(await subscriptionSet.getAll(), [raw, inverse, bidAsk])
+  t.is(subscriptionSet.get('raw'), raw)
+  t.is(subscriptionSet.get('inverse'), inverse)
+})
+
+test('variant subscription set dedupes entries visible in both sets', async (t) => {
+  const base = new ExpiringSortedSet<Record<string, unknown>>(10)
+  const variant = new ExpiringSortedSet<Record<string, unknown>>(10)
+  const subscriptionSet = new VariantSubscriptionSet(base, variant)
+  const value = { base: 'USD', quote: 'JPY' }
+
+  await base.add(value, 10000, 'base')
+  await variant.add(value, 10000, 'variant')
+
+  t.deepEqual(await subscriptionSet.getAll(), [value])
 })
 
 test('subscription set factory (redis cache missing client)', async (t) => {
