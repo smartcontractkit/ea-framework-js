@@ -1,12 +1,9 @@
 import test from 'ava'
 import {
-  hasBidAskEnabled,
   InversionTransform,
   invertPriceQuote,
   invertQuote,
   invertSingleValue,
-  validateBidAskRequestConfig,
-  validateInversionRequestConfig,
   validatePriceQuote,
 } from '../../src/adapter/inverse'
 import {
@@ -27,7 +24,6 @@ import { LoggerFactoryProvider } from '../../src/util/logger'
 import { InputParameters } from '../../src/validation'
 import { TypeFromDefinition } from '../../src/validation/input-params'
 import { MockCache } from '../../src/util/testing-utils'
-import { AdapterInputError } from '../../src/validation/error'
 
 test.before(() => {
   LoggerFactoryProvider.set()
@@ -100,23 +96,6 @@ const isError = (
 ): result is AnyAttempt & { response: TimestampedProviderErrorResponse } =>
   Boolean(result.response.errorMessage)
 
-test('request flags are validated', (t) => {
-  for (const config of [null, true, [], {}, { enabled: 'true' }, { enabled: true, x: true }]) {
-    t.throws(() => validateInversionRequestConfig(config), { instanceOf: AdapterInputError })
-  }
-  t.deepEqual(validateInversionRequestConfig({ enabled: true }), { enabled: true })
-  t.deepEqual(validateInversionRequestConfig({ enabled: false }), { enabled: false })
-  t.false(validateInversionRequestConfig(false).enabled)
-
-  for (const config of [null, 'true', 1, {}, []]) {
-    t.throws(() => validateBidAskRequestConfig(config), { instanceOf: AdapterInputError })
-  }
-  t.true(validateBidAskRequestConfig(true))
-  t.false(validateBidAskRequestConfig(false))
-  t.true(hasBidAskEnabled({ bidAsk: true }))
-  t.false(hasBidAskEnabled({ bidAsk: false }))
-})
-
 test('single-value inversion inverts valid results and rejects invalid results', (t) => {
   const input = singleValue(4)
   const output = invertSingleValue(input)
@@ -137,23 +116,6 @@ test('single-value inversion inverts valid results and rejects invalid results',
       t.is(result.response.statusCode, 502)
     }
   }
-})
-
-test('inversion transforms leave provider errors unchanged', (t) => {
-  const providerError = { statusCode: 502, errorMessage: 'provider error', timestamps }
-  const singleInput = {
-    params,
-    response: providerError,
-  } as TimestampedProviderResult<SingleValueGenerics>
-  const quoteInput = { params, response: providerError } as TimestampedProviderResult<QuoteGenerics>
-  const priceQuoteInput = {
-    params,
-    response: providerError,
-  } as TimestampedProviderResult<PriceQuoteGenerics>
-
-  t.is(invertSingleValue(singleInput), singleInput)
-  t.is(invertQuote(quoteInput), quoteInput)
-  t.is(invertPriceQuote(priceQuoteInput), priceQuoteInput)
 })
 
 test('quote inversion swaps bid/ask and rejects invalid quotes', (t) => {

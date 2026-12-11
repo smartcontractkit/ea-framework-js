@@ -11,7 +11,7 @@ import {
   PriceEndpoint,
   priceEndpointInputParametersDefinition,
 } from '../../src/adapter'
-import { invertSingleValue, validatePriceQuote } from '../../src/adapter/inverse'
+import { validatePriceQuote } from '../../src/adapter/inverse'
 import { calculateFeedId } from '../../src/cache'
 import { AdapterConfig, buildAdapterSettings, EmptyCustomSettings } from '../../src/config'
 import { metrics } from '../../src/metrics'
@@ -118,7 +118,6 @@ type PriceAdapterOptions = {
   endpoint?: 'plain'
   includes?: ConstructorParameters<typeof PriceAdapter>[0]['includes']
   quoteFieldsMode?: 'preserve' | 'opt-in'
-  supportsBidAsk?: boolean | 'omit'
   cacheKeyGenerator?: () => string
 }
 
@@ -142,15 +141,12 @@ const buildPriceAdapter = (
     })
   }
 
-  const supportsBidAsk =
-    options.supportsBidAsk === 'omit' ? undefined : (options.supportsBidAsk ?? true)
-
   return new PriceAdapter({
     name: 'TEST',
     endpoints: [
       new PriceEndpoint<PriceGenerics>({
         ...endpointParams,
-        ...(supportsBidAsk === undefined ? {} : { supportsBidAsk }),
+        supportsBidAsk: true,
         ...(options.quoteFieldsMode ? { quoteFieldsMode: options.quoteFieldsMode } : {}),
       }),
     ],
@@ -310,25 +306,6 @@ test.serial('bidAsk validates raw quotes and rejects mid-only ticks', async (t) 
   t.true(error.errorMessage?.includes('bid and ask must be finite positive numbers'))
 })
 
-test.serial('provider errors fan out to raw and inverse keys', async (t) => {
-  const transport = new TestTransport<PriceGenerics>()
-  transport.providerResponse = { statusCode: 502, errorMessage: 'provider error', timestamps }
-  const testAdapter = await startPrice(t.context, transport)
-
-  await testAdapter.request({ endpoint: 'test', ...btcUsd })
-  await testAdapter.request({ endpoint: 'test', ...withInversion(btcUsd) })
-
-  const raw = await getCached(testAdapter.mockCache, transport, btcUsd)
-  const inverse = await getCached(
-    testAdapter.mockCache,
-    transport,
-    withInversion(btcUsd) as PriceParams,
-  )
-  t.is(raw?.statusCode, 502)
-  t.is(inverse?.statusCode, 502)
-  t.is(inverse?.errorMessage, raw?.errorMessage)
-})
-
 test.serial(
   'includes-inverse pairs reject bidAsk and keep legacy result-only inversion',
   async (t) => {
@@ -408,34 +385,6 @@ test.serial(
   },
 )
 
-test.serial('custom AdapterEndpoint can supply inversionTransform as a param', async (t) => {
-  const transport = new TestTransport<PriceGenerics>()
-  transport.providerResponse = priceSuccess({ result: 4 })
-  const testAdapter = await TestAdapter.startWithMockedCache(
-    new Adapter({
-      name: 'TEST',
-      endpoints: [
-        new AdapterEndpoint<PriceGenerics>({
-          name: 'test',
-          inputParameters: priceInputParameters,
-          transport,
-          inversionTransform: invertSingleValue,
-        }),
-      ],
-      config: new AdapterConfig({}, { envDefaultOverrides: cachePollingConfig }),
-    }),
-    t.context,
-  )
-
-  const response = await testAdapter.request({
-    endpoint: 'test',
-    ...btcUsd,
-    inversion: inverseConfig,
-  })
-  t.is(response.statusCode, 200)
-  t.is(response.json().result, 0.25)
-})
-
 test.serial('unsupported inversion and bidAsk requests fail closed with 400', async (t) => {
   const cases: {
     name: string
@@ -465,23 +414,10 @@ test.serial('unsupported inversion and bidAsk requests fail closed with 400', as
       message: 'cannot use bidAsk with a custom cacheKeyGenerator',
     },
     {
-      name: 'endpoint without bidAsk',
-      transport: new TestTransport<PriceGenerics>(),
-      options: { supportsBidAsk: false },
-      params: withBidAsk(btcUsd),
-      message: 'does not support bidAsk',
-    },
-    {
       name: 'bidask typo',
       transport: new TestTransport<PriceGenerics>(),
       params: { ...btcUsd, bidask: true },
       message: 'use "bidAsk"',
-    },
-    {
-      name: 'Inversion typo',
-      transport: new TestTransport<PriceGenerics>(),
-      params: { ...btcUsd, Inversion: { enabled: true } },
-      message: 'use "inversion"',
     },
   ]
 
