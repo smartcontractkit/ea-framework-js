@@ -244,9 +244,9 @@ export const BaseSettingsDefinition = {
   },
   WS_SUBSCRIPTION_UNRESPONSIVE_TTL: {
     description:
-      'The maximum acceptable time (in milliseconds) since the last message was received and stored in the cache on a WebSocket connection before it is considered unresponsive, causing the adapter to close and attempt to reopen it.',
+      'The maximum acceptable time (in milliseconds) since the last message was received and stored in the cache on a WebSocket connection before it is considered unresponsive, causing the adapter to close and attempt to reopen it. Keep this below CACHE_MAX_AGE so a silent provider session is detected before cached values expire.',
     type: 'number',
-    default: 120000,
+    default: 60000,
     validate: validator.integer({ min: 1000, max: 180000 }),
   },
   WS_CONNECTION_OPEN_TIMEOUT: {
