@@ -332,6 +332,12 @@ export class WebSocketTransport<
 
       // Called when any message is received by the open connection
       message: async (event: WebSocket.MessageEvent) => {
+        // Ignore late messages from a connection that has already been replaced. A message
+        // from the old session must never overwrite newer data from the current session.
+        if (this.wsConnection && this.wsConnection !== connection) {
+          logger.debug('Ignoring message from a replaced websocket connection')
+          return
+        }
         const parsed = this.deserializeMessage(event.data)
         censorLogs(() => logger.trace(`Got ws message: ${event.data}`))
         const providerDataReceived = Date.now()
@@ -401,7 +407,11 @@ export class WebSocketTransport<
           this.config.handlers.close(event, context)
           logger.debug('Successfully executed connection close handler')
         }
-        this.stopHeartbeat()
+        // A delayed close event from an old socket must not clear the heartbeat interval
+        // that was started for the replacement connection.
+        if (!this.wsConnection || this.wsConnection === connection) {
+          this.stopHeartbeat()
+        }
       },
     }
   }
@@ -434,6 +444,21 @@ export class WebSocketTransport<
       metrics.get('wsConnectionActive').inc()
     } catch (e) {
       logger.error(`There was an error connecting to the provider websocket`)
+      // The original open promise is not cancelled by timeoutPromise. Terminate and
+      // detach listeners so timed-out connection attempts do not leak sockets or handles.
+      connection.removeAllListeners()
+      // Aborting a handshake can emit an asynchronous error; keep a no-op listener so
+      // cleanup itself cannot crash the process.
+      connection.addEventListener('error', () => {})
+      try {
+        if (typeof (connection as WebSocket & { terminate?: () => void }).terminate === 'function') {
+          ;(connection as WebSocket & { terminate: () => void }).terminate()
+        } else {
+          connection.close()
+        }
+      } catch {
+        // best-effort cleanup
+      }
       throw e
     }
 
