@@ -17,6 +17,33 @@ export interface SubscriptionSet<T> {
   get: (key: string) => T | undefined
 }
 
+/** Keeps flagged entries separate so older writers only reading the base set never consume them. */
+export class VariantSubscriptionSet<T> implements SubscriptionSet<T> {
+  constructor(
+    private baseSet: SubscriptionSet<T>,
+    private variantSet: SubscriptionSet<T>,
+  ) {}
+
+  add(value: T, ttl: number, key?: string): PromiseOrValue<void> {
+    const flagged =
+      typeof value === 'object' &&
+      value !== null &&
+      !Array.isArray(value) &&
+      (Object.prototype.hasOwnProperty.call(value, 'inversion') ||
+        Object.prototype.hasOwnProperty.call(value, 'bidAsk'))
+    return flagged ? this.variantSet.add(value, ttl, key) : this.baseSet.add(value, ttl, key)
+  }
+
+  async getAll(): Promise<T[]> {
+    const entries = [...(await this.baseSet.getAll()), ...(await this.variantSet.getAll())]
+    return [...new Map(entries.map((entry) => [JSON.stringify(entry) ?? '', entry])).values()]
+  }
+
+  get(key: string): T | undefined {
+    return this.baseSet.get(key) ?? this.variantSet.get(key)
+  }
+}
+
 export class SubscriptionSetFactory {
   private cacheType: AdapterSettings['CACHE_TYPE']
   private redisClient?: Redis
@@ -40,10 +67,13 @@ export class SubscriptionSetFactory {
         if (!this.redisClient) {
           throw new Error('Redis client undefined. Cannot create Redis subscription set')
         }
-        // Identifier key used for the subscription set in redis
+        // Flagged entries live in a sibling key so older writers never consume them.
         const cachePrefix = this.cachePrefix ? `${this.cachePrefix}-` : ''
         const subscriptionSetKey = `${cachePrefix}${this.adapterName}-${endpointName}-${transportName}-subscriptionSet`
-        return new RedisSubscriptionSet<T>(this.redisClient, subscriptionSetKey)
+        return new VariantSubscriptionSet<T>(
+          new RedisSubscriptionSet<T>(this.redisClient, subscriptionSetKey),
+          new RedisSubscriptionSet<T>(this.redisClient, `${subscriptionSetKey}-variants`),
+        )
       }
     }
   }

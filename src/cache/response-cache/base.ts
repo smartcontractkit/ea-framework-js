@@ -1,4 +1,12 @@
-import { AdapterDependencies } from '../../adapter'
+import { AdapterDependencies, type QuoteFieldsMode } from '../../adapter'
+import type { ProviderResultGenerics } from '../../util/types'
+import {
+  hasBidAskEnabled,
+  hasInversionEnabled,
+  inversionError,
+  InversionTransform,
+  stripQuoteFields,
+} from '../../adapter/inverse'
 import { AdapterSettings } from '../../config'
 import {
   AdapterResponse,
@@ -20,6 +28,15 @@ import CensorList from '../../util/censor/censor-list'
 import { validator } from '../../validation/utils'
 
 const logger = makeLogger('ResponseCache')
+const safeError = (error: unknown): string => {
+  const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+  return censor(detail, CensorList.getAll()) ?? detail
+}
+const fail = <T extends ProviderResultGenerics>(
+  result: TimestampedProviderResult<T>,
+  message: string,
+): TimestampedProviderResult<T> =>
+  inversionError(result.params, result.response.timestamps, message)
 
 export abstract class ResponseCache<
   T extends { Parameters: InputParametersDefinition; Response: ResponseGenerics },
@@ -31,6 +48,10 @@ export abstract class ResponseCache<
   adapterSettings: AdapterSettings
   dependencies: AdapterDependencies
   resultValidator?: (result: TimestampedProviderResult<T>) => TimestampedProviderResult<T>
+  bidAskResultValidator?: (result: TimestampedProviderResult<T>) => TimestampedProviderResult<T>
+  inversionTransform?: InversionTransform<T>
+  bidAskInversionTransform?: InversionTransform<T>
+  quoteFieldsMode: QuoteFieldsMode = 'preserve'
 
   constructor({
     inputParameters,
@@ -62,9 +83,85 @@ export abstract class ResponseCache<
    * @param results - the entries to write to the cache
    */
   async write(transportName: string, results: TimestampedProviderResult<T>[]): Promise<void> {
+    // Opt-in endpoints keep legacy variants result-only even when a bid/ask variant is active.
+    let prepared =
+      this.quoteFieldsMode === 'opt-in'
+        ? results.map((result) => {
+            return hasBidAskEnabled(result.params)
+              ? result
+              : { params: result.params, response: stripQuoteFields(result.response) }
+          })
+        : results
+
+    const bidAskValidator = this.bidAskResultValidator
+    if (bidAskValidator) {
+      prepared = prepared.map((result) => {
+        if (!hasBidAskEnabled(result.params) || result.response.errorMessage) {
+          return result
+        }
+        try {
+          return bidAskValidator(result)
+        } catch (error) {
+          const detail = safeError(error)
+          censorLogs(() => logger.warn(`Bid/ask result validator threw: ${detail}`))
+          return fail(result, `Bid/ask validation failed: ${detail}`)
+        }
+      })
+    }
+
+    const transformed = prepared.map((result) => {
+      if (!hasInversionEnabled(result.params) || result.response.errorMessage) {
+        return result
+      }
+      const wantsBidAsk = hasBidAskEnabled(result.params)
+      const transform = wantsBidAsk ? this.bidAskInversionTransform : this.inversionTransform
+      if (!transform) {
+        const kind = wantsBidAsk ? 'bid/ask ' : ''
+        return fail(
+          result,
+          `Inversion failed: endpoint "${this.endpointName}" transport "${transportName}" has no ${kind}inversion transform`,
+        )
+      }
+      try {
+        return transform(result)
+      } catch (error) {
+        const detail = safeError(error)
+        censorLogs(() => logger.warn(`Inversion transform threw: ${detail}`))
+        return fail(result, `Inversion failed: transform threw: ${detail}`)
+      }
+    })
+
+    return this._write(transportName, this.validateResults(transformed))
+  }
+
+  private validateResults(results: TimestampedProviderResult<T>[]): TimestampedProviderResult<T>[] {
     const resultValidator = this.resultValidator
-    const validated = resultValidator ? results.map((r) => resultValidator(r)) : results
-    return this._write(transportName, validated)
+    if (!resultValidator) {
+      return results
+    }
+    return results.map((result) => {
+      if (result.response.errorMessage) {
+        return result
+      }
+      let params = result.params
+      try {
+        if (!hasInversionEnabled(params)) {
+          return resultValidator(result)
+        }
+        // Keep cache identity stable if the validator mutates params.
+        params = structuredClone(params)
+        const validated = resultValidator({ ...result, params: structuredClone(params) })
+        return { params, response: validated.response }
+      } catch (error) {
+        const detail = safeError(error)
+        censorLogs(() => logger.warn(`Result validator threw: ${detail}`))
+        return inversionError(
+          params,
+          result.response.timestamps,
+          `Result validation failed: ${detail}`,
+        )
+      }
+    })
   }
 
   /**

@@ -1,5 +1,7 @@
 export * from './basic'
 export * from './endpoint'
+export type { InversionRequestConfig, InversionTransform } from './inverse'
+export { invertPriceQuote, invertQuote, invertSingleValue, validatePriceQuote } from './inverse'
 export * from './lwba'
 export * from './market-status'
 export * from './numeric-result'

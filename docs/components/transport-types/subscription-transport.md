@@ -10,6 +10,10 @@ Periodically, the background execute loop of the adapter will read the entire su
 1. `backgroundHandler` is called on each background execution iteration. It receives endpoint context as first argument and an array of all the entries in the subscription set as second argument. Sub-transport logic should be defined in this method.
 2. `getSubscriptionTtlFromConfig` receives adapter settings and should return time-to-live (TTL) value for subscription set.
 
+If the transport sets `supportsInversion = true` or `supportsBidAsk = true`, write results with `await this.writeResults([...])`, not `responseCache.write`. `writeResults` fans each result out to all raw, inverse, and bid/ask variants; direct writes leave variant requests timing out.
+
+Demand-sensitive transports can check `this.variantResolver.wantsBidAsk(entry)` in `backgroundHandler` or `streamHandler`. With `quoteFieldsMode: 'opt-in'`, quote fields for bid/ask variants are stripped from result-only variants before the cache write. If bidAsk demand starts or stops for an open subscription, `StreamingTransport` resubscribes only affected provider params; plain builder callbacks do not receive the resolver, so use a subclass method.
+
 ## Example implementation of SubscriptionTransport
 
 ```typescript

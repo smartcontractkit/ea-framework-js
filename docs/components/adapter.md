@@ -81,6 +81,20 @@ The most common example of this is for foreign exchange rates. Some data provide
 
 To understand where the inverses are applied, please refer to the [Request Validation & Transformation Diagram](#request-validation--transformation)
 
+## Request-driven inversion
+
+Opt-in per request on the cache-write path: `inversion: { enabled: true }`; `inversion: false` / `{ enabled: false }` are no-ops.
+
+- `PriceEndpoint` inverts `data.result` and mirrors top-level `result`; `LwbaEndpoint` inverts the full quote (`bid' = 1/ask`, `ask' = 1/bid`, `mid' = 1/mid`). Inversion is atomic (502 on invalid quote or `result` outside quote), never inverts provider errors, swaps `bidSize`/`askSize`; size validity belongs to asset-class policy (OPDATA-9200). `resultValidator` runs after inversion on inverse variants; a throw becomes a per-entry 502.
+- `bidAsk: true` is a separate opt-in flag (not implied by inversion). `PriceEndpoint` exposes `data.bid`/`ask`/`mid`; omitted `mid` is synthesized from `result`; inconsistent quotes return 502. With inversion, the full quote inverts (`mid' = 1/result`). Without `bidAsk`, inversion strips quote fields from result-only variants.
+- `bidAsk` must be boolean (`false` no-op). Non-boolean values, endpoints without `supportsBidAsk: true`, unsupported transports, and custom `cacheKeyGenerator`s return 400. `quoteFieldsMode` is `preserve` (default, keeps emitted fields like ICE) or `opt-in` (strips unless `bidAsk: true`, keeping legacy feeds byte-identical).
+- `bidAsk` on an `includes.json` inverse pair returns 400; use the provider-facing pair with `inversion`. Explicit inversion composes with includes; inverse display pairs cancel.
+- No flag, `false`, or `{ enabled: false }` keeps keys, feed IDs, response shape, and subscriptions unchanged. Enabled flags are part of params, so variants get distinct keys/feed IDs. Misnamed flags (`bidask`, `Inversion`) return 400.
+- Subscription transports strip flags before provider calls, sharing one subscription; flagged entries use a separate Redis set and `getAll()` returns the union. HTTP/WS/SSE support both; custom transports set `supportsInversion`/`supportsBidAsk` and write via `writeResults`; custom endpoints pass transform params. Foreground/composite transports return 400.
+- Streams shim forwards both flags; RDD/NOP gate on deployed version because mixed versions drop unknown flags. `inversion` and `bidAsk` are reserved input param names/aliases (startup fails if declared).
+
+See [Inversion / Bid-Ask Downstream Compatibility](./inversion-downstream-compatibility.md) for the rollout matrix.
+
 ## Request Transforms
 
 **Only use if absolutely necessary**
