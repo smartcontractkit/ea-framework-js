@@ -201,7 +201,7 @@ export const calculateFeedId = <T extends EndpointGenerics>(
  * // equals `{"base":"eth","quote":"btc"}`
  * ```
  */
-const calculateParamsKey = (
+export const calculateParamsKey = (
   data: unknown,
   maxSize: number,
   isJsonOutput: boolean = false,

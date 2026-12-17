@@ -43,6 +43,9 @@ export const inputParameters = new InputParameters({
 interface ProviderMessage {
   pair: string
   value: number
+  bid?: number
+  ask?: number
+  mid?: number
 }
 
 const ENDPOINT_URL = 'wss://test-ws.com/asd'
@@ -93,21 +96,13 @@ const createAdapter = (
           return []
         }
         const [base, quote] = message.pair.split('/')
-        const quoteMessage = message as ProviderMessage & {
-          bid?: number
-          ask?: number
-          mid?: number
-        }
+        const extra =
+          message.bid === undefined ? {} : { bid: message.bid, ask: message.ask, mid: message.mid }
         return [
           {
             params: { base, quote },
             response: {
-              data: {
-                result: message.value,
-                ...(quoteMessage.bid === undefined
-                  ? {}
-                  : { bid: quoteMessage.bid, ask: quoteMessage.ask, mid: quoteMessage.mid }),
-              },
+              data: { result: message.value, ...extra },
               result: message.value,
               timestamps: {
                 providerIndicatedTimeUnixMs: Date.now(),
@@ -2250,10 +2245,7 @@ test.serial(
     })
 
     const adapter = createAdapter(
-      {
-        WS_SUBSCRIPTION_TTL: 60_000,
-        WS_SUBSCRIPTION_UNRESPONSIVE_TTL: 180_000,
-      },
+      { WS_SUBSCRIPTION_TTL: 60_000, WS_SUBSCRIPTION_UNRESPONSIVE_TTL: 180_000 },
       undefined,
       undefined,
       undefined,
@@ -2274,33 +2266,17 @@ test.serial(
       })
     }
 
-    const raw = (await testAdapter.request(requests[0])).json() as {
-      result: number
-      data: { bid?: number }
+    const results: [number, unknown, unknown][] = []
+    for (const request of requests) {
+      const { result, data } = (await testAdapter.request(request)).json()
+      results.push([result, data.bid, data.ask])
     }
-    const inverse = (await testAdapter.request(requests[1])).json() as {
-      result: number
-      data: { bid?: number }
-    }
-    const bidAsk = (await testAdapter.request(requests[2])).json() as {
-      result: number
-      data: { bid?: number; ask?: number }
-    }
-    const inverseBidAsk = (await testAdapter.request(requests[3])).json() as {
-      result: number
-      data: { bid?: number; ask?: number }
-    }
-
-    t.is(raw.result, value)
-    t.is(raw.data.bid, undefined)
-    t.is(inverse.result, 1 / value)
-    t.is(inverse.data.bid, undefined)
-    t.is(bidAsk.result, value)
-    t.is(bidAsk.data.bid, 1)
-    t.is(bidAsk.data.ask, 1.2)
-    t.is(inverseBidAsk.result, 1 / value)
-    t.is(inverseBidAsk.data.bid, 1 / 1.2)
-    t.is(inverseBidAsk.data.ask, 1)
+    t.deepEqual(results, [
+      [value, undefined, undefined],
+      [1 / value, undefined, undefined],
+      [value, 1, 1.2],
+      [1 / value, 1 / 1.2, 1],
+    ])
 
     testAdapter.api.close()
     mockWsServer.close()

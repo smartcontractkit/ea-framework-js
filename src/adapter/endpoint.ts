@@ -48,10 +48,7 @@ export class AdapterEndpoint<T extends EndpointGenerics> implements AdapterEndpo
   supportsBidAsk?: boolean
   quoteFieldsMode: QuoteFieldsMode
 
-  /**
-   * Optional validator that runs for requests that opted into bid/ask before inversion.
-   * Kept separate from resultValidator so legacy result-only behavior is unchanged.
-   */
+  /** Pre-inversion validator for requests that opted into bid/ask. */
   protected bidAskResultValidator?: (
     result: TimestampedProviderResult<T>,
   ) => TimestampedProviderResult<T>
@@ -118,18 +115,14 @@ export class AdapterEndpoint<T extends EndpointGenerics> implements AdapterEndpo
     dependencies: AdapterDependencies,
     adapterSettings: T['Settings'],
   ): Promise<void> {
-    const reservedNames: [string, string][] = [
-      [INVERSION_PARAM, 'inversion is a framework-reserved request param'],
-      [BID_ASK_PARAM, 'bid/ask selection is a framework-reserved request param'],
-    ]
-    for (const [reservedName, reason] of reservedNames) {
+    for (const reservedName of [INVERSION_PARAM, BID_ASK_PARAM]) {
       const reservedParam = this.inputParameters.params.find((param) =>
         param.aliases.some((alias) => alias.toLowerCase() === reservedName.toLowerCase()),
       )
       if (reservedParam) {
         throw new AdapterError({
           statusCode: 500,
-          message: `Endpoint "${this.name}" input param "${reservedParam.name}" uses reserved name/alias "${reservedName}". Rename it; ${reason}.`,
+          message: `Endpoint "${this.name}" input param "${reservedParam.name}" uses reserved name/alias "${reservedName}". Rename it; it is a framework-reserved request param.`,
         })
       }
     }
@@ -146,16 +139,12 @@ export class AdapterEndpoint<T extends EndpointGenerics> implements AdapterEndpo
     if (this.resultValidator) {
       responseCache.resultValidator = this.resultValidator.bind(this)
     }
-    if (this.inversionTransform) {
-      responseCache.inversionTransform = this.inversionTransform
-    }
-    if (this.bidAskInversionTransform) {
-      responseCache.bidAskInversionTransform = this.bidAskInversionTransform
-    }
-    responseCache.quoteFieldsMode = this.quoteFieldsMode
     if (this.bidAskResultValidator) {
       responseCache.bidAskResultValidator = this.bidAskResultValidator.bind(this)
     }
+    responseCache.inversionTransform = this.inversionTransform
+    responseCache.bidAskInversionTransform = this.bidAskInversionTransform
+    responseCache.quoteFieldsMode = this.quoteFieldsMode
 
     const transportDependencies = {
       ...dependencies,

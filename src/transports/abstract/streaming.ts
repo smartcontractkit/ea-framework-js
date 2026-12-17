@@ -58,21 +58,14 @@ export abstract class StreamingTransport<
 
     const desiredSubsSet = new Set(desiredSubs.map((s) => JSON.stringify(s)))
     const localSubscriptionsSet = new Set(this.localSubscriptions.map((s) => JSON.stringify(s)))
-    const providerKey = (params: TypeFromDefinition<T['Parameters']>): string =>
+    type Params = TypeFromDefinition<T['Parameters']>
+    const providerKey = (params: Params): string =>
       calculateProviderParamsKey(params as Record<string, unknown>)
     const changedKeys = this.variantResolver.hasBidAskDemandChange()
       ? this.variantResolver.bidAskDemandChangeKeys()
       : new Set<string>()
-    const resubscribeKeys = new Set<string>()
-    if (changedKeys.size) {
-      const localKeys = new Set(this.localSubscriptions.map(providerKey))
-      for (const key of changedKeys) {
-        if (localKeys.has(key)) {
-          resubscribeKeys.add(key)
-        }
-      }
-    }
-
+    const localKeys = new Set(this.localSubscriptions.map(providerKey))
+    const resubscribeKeys = new Set([...changedKeys].filter((key) => localKeys.has(key)))
     const newSubscriptions = desiredSubs.filter(
       (s) => !localSubscriptionsSet.has(JSON.stringify(s)),
     )
@@ -81,26 +74,18 @@ export abstract class StreamingTransport<
     )
 
     if (resubscribeKeys.size) {
-      const newKeys = new Set(newSubscriptions.map((s) => JSON.stringify(s)))
-      for (const subscription of desiredSubs) {
-        if (
-          resubscribeKeys.has(providerKey(subscription)) &&
-          !newKeys.has(JSON.stringify(subscription))
-        ) {
-          newSubscriptions.push(subscription)
-          newKeys.add(JSON.stringify(subscription))
+      const addForced = (target: Params[], source: Params[]): void => {
+        const seen = new Set(target.map((s) => JSON.stringify(s)))
+        for (const item of source) {
+          const serialized = JSON.stringify(item)
+          if (resubscribeKeys.has(providerKey(item)) && !seen.has(serialized)) {
+            target.push(item)
+            seen.add(serialized)
+          }
         }
       }
-      const staleKeys = new Set(staleSubscriptions.map((s) => JSON.stringify(s)))
-      for (const subscription of this.localSubscriptions) {
-        if (
-          resubscribeKeys.has(providerKey(subscription)) &&
-          !staleKeys.has(JSON.stringify(subscription))
-        ) {
-          staleSubscriptions.push(subscription)
-          staleKeys.add(JSON.stringify(subscription))
-        }
-      }
+      addForced(newSubscriptions, desiredSubs)
+      addForced(staleSubscriptions, this.localSubscriptions)
       logger.debug('Bid/ask demand changed; resubscribing affected provider params')
     }
 

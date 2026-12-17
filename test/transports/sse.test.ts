@@ -204,22 +204,20 @@ test('SSE unsubscribes before subscribing when both deltas are present', async (
     prepareUnsubscriptionRequest: () => ({ method: 'POST', url: `${URL}/unsub` }),
     eventListeners: [],
   })
-  transport.name = 'test'
-  ;(transport as unknown as { requester: unknown }).requester = {
-    request: async (_key: string, req: AxiosRequestConfig) => {
-      order.push(req.url as string)
-      return { data: {} }
-    },
-  }
-  ;(transport as unknown as { sseConnection: unknown }).sseConnection = {
-    readyState: 1,
-    OPEN: 1,
-    addEventListener: () => {},
-  }
-
   const adapterSettings = buildAdapterSettings({
     overrides: { BACKGROUND_EXECUTE_MS_SSE: 0, SSE_KEEPALIVE_SLEEP: 100000 },
   })
+  Object.assign(transport, {
+    name: 'test',
+    requester: {
+      request: async (_key: string, req: AxiosRequestConfig) => {
+        order.push(req.url as string)
+        return { data: {} }
+      },
+    },
+    sseConnection: { readyState: 1, OPEN: 1, addEventListener: () => {} },
+  })
+
   const context = {
     endpointName: 'test',
     inputParameters,

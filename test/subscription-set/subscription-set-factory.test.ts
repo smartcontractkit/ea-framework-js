@@ -36,13 +36,15 @@ test('variant subscription set keeps flagged entries out of the base set', async
   const variant = new ExpiringSortedSet<Record<string, unknown>>(10)
   const subscriptionSet = new VariantSubscriptionSet(base, variant)
 
-  const raw = { base: 'USD', quote: 'JPY' }
-  const inverse = { base: 'USD', quote: 'JPY', inversion: { enabled: true } }
-  const bidAsk = { base: 'USD', quote: 'JPY', bidAsk: true }
+  const raw = { quote: 'JPY' }
+  const inverse = { ...raw, inversion: { enabled: true } }
+  const bidAsk = { ...raw, bidAsk: true }
 
-  await subscriptionSet.add(raw, 10000, 'raw')
-  await subscriptionSet.add(inverse, 10000, 'inverse')
-  await subscriptionSet.add(bidAsk, 10000, 'bidAsk')
+  await Promise.all([
+    subscriptionSet.add(raw, 10000, 'raw'),
+    subscriptionSet.add(inverse, 10000, 'inverse'),
+    subscriptionSet.add(bidAsk, 10000, 'bidAsk'),
+  ])
 
   t.deepEqual(await base.getAll(), [raw])
   t.deepEqual(await variant.getAll(), [inverse, bidAsk])

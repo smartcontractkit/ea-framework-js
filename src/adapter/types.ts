@@ -124,11 +124,7 @@ export interface EndpointRateLimitingConfig {
  */
 export type EndpointGenerics = TransportGenerics
 
-/**
- * How an endpoint treats quote fields (bid/ask/mid/sizes) on cache write.
- * - `preserve` keeps whatever the transport emitted. Default; matches legacy EAs like ICE.
- * - `opt-in` strips quote fields unless the request has `bidAsk: true`.
- */
+/** `preserve` keeps emitted quote fields; `opt-in` strips them unless the request has `bidAsk: true`. */
 export type QuoteFieldsMode = 'preserve' | 'opt-in'
 
 export type CustomInputValidator<T extends EndpointGenerics> = (
@@ -168,13 +164,10 @@ export interface BaseAdapterEndpointParams<T extends EndpointGenerics> {
 
   /** Whether the endpoint can emit and preserve bid/ask/mid quote fields. */
   supportsBidAsk?: boolean
-
   /** Inverter used when a request enables inversion. */
   inversionTransform?: InversionTransform<T>
-
   /** Inverter used when a request asks for bid/ask quote fields and inversion. */
   bidAskInversionTransform?: InversionTransform<T>
-
   /** How to treat quote fields for requests that did not opt into bid/ask. Default `preserve`. */
   quoteFieldsMode?: QuoteFieldsMode
 
