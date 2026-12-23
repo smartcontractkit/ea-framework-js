@@ -1,7 +1,14 @@
 import { createHash } from 'crypto'
 import { FastifyError, FastifyReply, FastifyRequest, HookHandlerDoneFunction } from 'fastify'
 import { ReplyError as RedisError } from 'ioredis'
-import { Adapter } from '../adapter'
+import { Adapter, AdapterEndpoint, EndpointGenerics } from '../adapter'
+import {
+  BID_ASK_PARAM,
+  INVERSION_PARAM,
+  InversionRequestConfig,
+  validateBidAskRequestConfig,
+  validateInversionRequestConfig,
+} from '../adapter/inverse'
 import { calculateCacheKey } from '../cache'
 import { CMD_SENT_STATUS, recordRedisCommandMetric } from '../metrics'
 import { getMetricsMeta } from '../metrics/util'
@@ -22,6 +29,74 @@ import {
 export { InputParameters } from './input-params'
 
 const errorCatcherLogger = makeLogger('ErrorCatchingMiddleware')
+
+type RequestFlags = { inversion?: InversionRequestConfig; bidAsk?: boolean }
+const throwInputError = (message: string): never => {
+  throw new AdapterInputError({ statusCode: 400, message })
+}
+
+const getRequestFlags = (
+  endpoint: AdapterEndpoint<EndpointGenerics>,
+  data: Record<string, unknown>,
+): RequestFlags => {
+  const rawInversion = data[INVERSION_PARAM]
+  const inversion =
+    rawInversion === undefined ? undefined : validateInversionRequestConfig(rawInversion)
+  if (inversion?.enabled && !endpoint.inversionTransform) {
+    throwInputError(`Endpoint "${endpoint.name}" does not support inversion`)
+  }
+  const rawBidAsk = data[BID_ASK_PARAM]
+  const bidAsk = rawBidAsk === undefined ? undefined : validateBidAskRequestConfig(rawBidAsk)
+  if (bidAsk && !endpoint.supportsBidAsk) {
+    throwInputError(`Endpoint "${endpoint.name}" does not support bidAsk`)
+  }
+  return { inversion, bidAsk }
+}
+
+const RESERVED_FLAG_NAMES = [INVERSION_PARAM, BID_ASK_PARAM] as const
+// Reject case variants before validateInput drops unknown keys, instead of serving the raw feed.
+const assertNoCaseVariantFlags = (data: Record<string, unknown>): void => {
+  const key = Object.keys(data).find((name) =>
+    RESERVED_FLAG_NAMES.some(
+      (reserved) => reserved !== name && reserved.toLowerCase() === name.toLowerCase(),
+    ),
+  )
+  if (!key) {
+    return
+  }
+  const canonical = RESERVED_FLAG_NAMES.find((name) => name.toLowerCase() === key.toLowerCase())
+  throwInputError(`[Param: ${key}] is not a valid name; use "${canonical}"`)
+}
+
+const assertFlagSupported = (
+  endpoint: AdapterEndpoint<EndpointGenerics>,
+  transportName: string,
+  flag: 'inversion' | 'bidAsk',
+): void => {
+  const transport = endpoint.transportRoutes.get(transportName)
+  const supported = flag === 'inversion' ? transport?.supportsInversion : transport?.supportsBidAsk
+  if (!supported || transport?.foregroundExecute) {
+    throwInputError(`Transport "${transportName}" does not support ${flag}`)
+  }
+  if (endpoint.cacheKeyGenerator) {
+    throwInputError(
+      `Endpoint "${endpoint.name}" cannot use ${flag} with a custom cacheKeyGenerator: keys may not distinguish variants`,
+    )
+  }
+}
+
+const assertRequestFlagsSupported = (
+  endpoint: AdapterEndpoint<EndpointGenerics>,
+  transportName: string,
+  flags: RequestFlags,
+): void => {
+  for (const flag of ['inversion', 'bidAsk'] as const) {
+    const active = flag === 'inversion' ? flags.inversion?.enabled : flags.bidAsk
+    if (active) {
+      assertFlagSupported(endpoint, transportName, flag)
+    }
+  }
+}
 
 export const validatorMiddleware: AdapterMiddlewareBuilder =
   (adapter: Adapter) =>
@@ -62,6 +137,11 @@ export const validatorMiddleware: AdapterMiddlewareBuilder =
       })
     }
 
+    const rawData = requestBody.data as Record<string, unknown>
+    assertNoCaseVariantFlags(rawData)
+    const { inversion: inversionConfig, bidAsk } = getRequestFlags(endpoint, rawData)
+    const hasFlags = inversionConfig?.enabled === true || bidAsk === true
+
     // Validate the incoming data and normalize
     validateOverrides(requestBody.data)
     const validatedData = endpoint.inputParameters.validateInput(requestBody.data)
@@ -71,6 +151,7 @@ export const validatorMiddleware: AdapterMiddlewareBuilder =
       data: validatedData,
       endpointName: endpoint.name,
       requestEndpointName: endpointParam,
+      requestBidAsk: bidAsk,
     } as AdapterRequestContext<TypeFromDefinition<InputParametersDefinition>>
 
     // We do it afterwards so the custom routers can have a request with a requestContext fulfilled (sans transportName, ofc)
@@ -78,6 +159,11 @@ export const validatorMiddleware: AdapterMiddlewareBuilder =
       req,
       adapter.config.settings,
     )
+
+    assertRequestFlagsSupported(endpoint, req.requestContext.transportName, {
+      inversion: inversionConfig,
+      bidAsk,
+    })
 
     // Custom input validation defined in the EA
     const error =
@@ -91,6 +177,15 @@ export const validatorMiddleware: AdapterMiddlewareBuilder =
     // This is the last time modifications are supposed to happen to the request.
     endpoint.runRequestTransforms(req, adapter.config.settings)
 
+    // Attach after transforms so adapter transforms cannot drop or forward it to the provider.
+    const contextData = req.requestContext.data as Record<string, unknown>
+    if (inversionConfig?.enabled) {
+      contextData[INVERSION_PARAM] = { enabled: true }
+    }
+    if (bidAsk) {
+      contextData[BID_ASK_PARAM] = true
+    }
+
     if (
       adapter.config.settings.METRICS_ENABLED &&
       adapter.config.settings.EXPERIMENTAL_METRICS_ENABLED
@@ -102,15 +197,14 @@ export const validatorMiddleware: AdapterMiddlewareBuilder =
           inputParameters: endpoint.inputParameters,
           adapterSettings: adapter.config.settings,
         },
-        validatedData,
+        hasFlags ? req.requestContext.data : validatedData,
       )
       req.requestContext = { ...req.requestContext, meta: { metrics } }
     }
 
     // Now that all the transformations have been applied, all that's left is calculating the cache key
     if (endpoint.cacheKeyGenerator) {
-      let cacheKey
-      cacheKey = endpoint.cacheKeyGenerator(req.requestContext.data)
+      let cacheKey = endpoint.cacheKeyGenerator(req.requestContext.data)
       if (cacheKey.length > adapter.config.settings.MAX_COMMON_KEY_SIZE) {
         errorCatcherLogger.warn(
           `Generated custom cache key for adapter request is bigger than the MAX_COMMON_KEY_SIZE and will be truncated`,
