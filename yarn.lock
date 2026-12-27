@@ -1931,17 +1931,17 @@ ethers@6.17.0:
     tslib "2.7.0"
     ws "8.21.0"
 
-eventsource-parser@^4.1.3:
-  version "4.1.3"
-  resolved "https://registry.npmjs.org/eventsource-parser/-/eventsource-parser-4.1.3.tgz#365be753e773294b363516f01b2e26a12b834ec7"
-  integrity sha512-jZVIVilXZfAx6H20ZKKEj5dabbpD9ETmMj3uHsjMmgBzBHB6tsHrmdWB4mAiy3amtN6MOoVkfXRQu4wf1n88Rw==
+eventsource-parser@^4.1.4:
+  version "4.1.4"
+  resolved "https://registry.npmjs.org/eventsource-parser/-/eventsource-parser-4.1.4.tgz#ca58f8708718804cd95dbb59a04242ad736b6384"
+  integrity sha512-oBat9MkUJyVGLgg5EKCanCi0biP4cLLVkTHJz5hkvbjNeaYsGrg7avIlq1s0HzK8CvQgmWIjUzD5rG6JvleTIQ==
 
-eventsource@5.1.6:
-  version "5.1.6"
-  resolved "https://registry.npmjs.org/eventsource/-/eventsource-5.1.6.tgz#04581ab4629b9a494350e561b461020db7c640f4"
-  integrity sha512-I5ULjy2xBT7lqLP9jgi7AzNDzs+gGW9v/HcY6c9/oAsOQVMwAQXG2wWul65PXeUdvjvZSel9E6xrl+QE0S+y+Q==
+eventsource@5.1.9:
+  version "5.1.9"
+  resolved "https://registry.npmjs.org/eventsource/-/eventsource-5.1.9.tgz#76a00022950247fa486df9aa8391484ac5df9a6d"
+  integrity sha512-yj9jiRHXwXZ97lgMki9w+yNctc9ijjDJHOBHCBSDQwPCE8CgXVG41tsiyxoiVl6P75CZymTTPGdGiUK8yfha5A==
   dependencies:
-    eventsource-parser "^4.1.3"
+    eventsource-parser "^4.1.4"
 
 execa@^9.6.1:
   version "9.6.1"
