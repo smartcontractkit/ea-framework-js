@@ -141,19 +141,24 @@ export class SseTransport<T extends SSETransportGenerics> extends StreamingTrans
 
     // Await the unsubscribe before subscribing: a forced bid/ask resubscribe puts desired params
     // in both lists, and an incremental /unsub racing after /sub would remove the live feed.
+    // A failed unsubscribe must not block the subscribe.
     if (subscriptions.stale.length) {
       const unsubscribeRequest = this.config.prepareUnsubscriptionRequest(
         subscriptions.stale,
         context,
       )
-      await makeRequest(
-        calculateHttpRequestKey({
-          context,
-          transportName: this.name,
-          data: subscriptions.stale,
-        }),
-        unsubscribeRequest,
-      )
+      try {
+        await makeRequest(
+          calculateHttpRequestKey({
+            context,
+            transportName: this.name,
+            data: subscriptions.stale,
+          }),
+          unsubscribeRequest,
+        )
+      } catch (error) {
+        censorLogs(() => logger.warn(`SSE unsubscribe request failed, subscribing anyway: ${error}`))
+      }
     }
     if (subscriptions.new.length) {
       const subscribeRequest = this.config.prepareSubscriptionRequest(subscriptions.new, context)

@@ -1,6 +1,7 @@
 /** Keeps one provider subscription per provider-facing params and fans results out to variants. */
 import type { TransportGenerics } from '..'
-import { hasBidAskEnabled, hasInversionEnabled, toProviderParams } from '../../adapter/inverse'
+import { hasBidAskEnabled, toProviderParams } from '../../adapter/bid-ask'
+import { hasInversionEnabled } from '../../adapter/inverse'
 import { calculateParamsKey } from '../../cache'
 import { censorLogs, makeLogger } from '../../util'
 import type { TimestampedProviderResult } from '../../util/types'

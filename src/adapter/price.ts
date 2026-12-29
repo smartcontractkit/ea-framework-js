@@ -13,7 +13,8 @@ import {
 } from '../validation/input-params'
 import { AdapterEndpoint } from './endpoint'
 import { Adapter, AdapterEndpointParams, AdapterParams } from './index'
-import { invertPriceQuote, invertSingleValue, validatePriceQuote } from './inverse'
+import { validatePriceQuote } from './bid-ask'
+import { invertPriceQuote, invertSingleValue } from './inverse'
 import { AdapterInputError } from '../validation/error'
 
 /**

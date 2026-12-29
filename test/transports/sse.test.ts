@@ -196,7 +196,7 @@ test('connects to EventSource, subscribes, gets message, unsubscribes and handle
   t.context.clock.uninstall()
 })
 
-test('SSE unsubscribes before subscribing when both deltas are present', async (t) => {
+const runUnsubThenSub = async (unsubFails: boolean): Promise<string[]> => {
   const order: string[] = []
   const transport = new SseTransport<StreamEndpointTypes>({
     prepareSSEConnectionConfig: () => ({ url: URL }),
@@ -212,6 +212,9 @@ test('SSE unsubscribes before subscribing when both deltas are present', async (
     requester: {
       request: async (_key: string, req: AxiosRequestConfig) => {
         order.push(req.url as string)
+        if (unsubFails && req.url === `${URL}/unsub`) {
+          throw new Error('unsub failed')
+        }
         return { data: {} }
       },
     },
@@ -229,6 +232,13 @@ test('SSE unsubscribes before subscribing when both deltas are present', async (
     new: [{ base: 'BTC', quote: 'USD' }],
     stale: [{ base: 'ETH', quote: 'USD' }],
   })
+  return order
+}
 
-  t.deepEqual(order, [`${URL}/unsub`, `${URL}/sub`])
+test('SSE unsubscribes before subscribing when both deltas are present', async (t) => {
+  t.deepEqual(await runUnsubThenSub(false), [`${URL}/unsub`, `${URL}/sub`])
+})
+
+test('SSE still subscribes when the unsubscribe request fails', async (t) => {
+  t.deepEqual(await runUnsubThenSub(true), [`${URL}/unsub`, `${URL}/sub`])
 })

@@ -2,13 +2,8 @@ import { createHash } from 'crypto'
 import { FastifyError, FastifyReply, FastifyRequest, HookHandlerDoneFunction } from 'fastify'
 import { ReplyError as RedisError } from 'ioredis'
 import { Adapter, AdapterEndpoint, EndpointGenerics } from '../adapter'
-import {
-  BID_ASK_PARAM,
-  INVERSION_PARAM,
-  InversionRequestConfig,
-  validateBidAskRequestConfig,
-  validateInversionRequestConfig,
-} from '../adapter/inverse'
+import { BID_ASK_PARAM, INVERSION_PARAM, validateBidAskRequestConfig } from '../adapter/bid-ask'
+import { InversionRequestConfig, validateInversionRequestConfig } from '../adapter/inverse'
 import { calculateCacheKey } from '../cache'
 import { CMD_SENT_STATUS, recordRedisCommandMetric } from '../metrics'
 import { getMetricsMeta } from '../metrics/util'

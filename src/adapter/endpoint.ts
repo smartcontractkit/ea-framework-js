@@ -11,7 +11,8 @@ import {
   getCanonicalAdapterName,
   canonicalizeAdapterNameKeys,
 } from '../util'
-import { BID_ASK_PARAM, INVERSION_PARAM, InversionTransform } from './inverse'
+import { BID_ASK_PARAM, INVERSION_PARAM } from './bid-ask'
+import { InversionTransform } from './inverse'
 import { InputParameters } from '../validation'
 import { AdapterError } from '../validation/error'
 import { TypeFromDefinition } from '../validation/input-params'

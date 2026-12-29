@@ -1,12 +1,6 @@
 import { AdapterDependencies, type QuoteFieldsMode } from '../../adapter'
-import type { ProviderResultGenerics } from '../../util/types'
-import {
-  hasBidAskEnabled,
-  hasInversionEnabled,
-  inversionError,
-  InversionTransform,
-  stripQuoteFields,
-} from '../../adapter/inverse'
+import { errorResult, hasBidAskEnabled, stripQuoteFields } from '../../adapter/bid-ask'
+import { hasInversionEnabled, InversionTransform } from '../../adapter/inverse'
 import { AdapterSettings } from '../../config'
 import {
   AdapterResponse,
@@ -32,11 +26,6 @@ const safeError = (error: unknown): string => {
   const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
   return censor(detail, CensorList.getAll()) ?? detail
 }
-const fail = <T extends ProviderResultGenerics>(
-  result: TimestampedProviderResult<T>,
-  message: string,
-): TimestampedProviderResult<T> =>
-  inversionError(result.params, result.response.timestamps, message)
 
 export abstract class ResponseCache<
   T extends { Parameters: InputParametersDefinition; Response: ResponseGenerics },
@@ -104,7 +93,7 @@ export abstract class ResponseCache<
         } catch (error) {
           const detail = safeError(error)
           censorLogs(() => logger.warn(`Bid/ask result validator threw: ${detail}`))
-          return fail(result, `Bid/ask validation failed: ${detail}`)
+          return errorResult(result, `Bid/ask validation failed: ${detail}`)
         }
       })
     }
@@ -117,7 +106,7 @@ export abstract class ResponseCache<
       const transform = wantsBidAsk ? this.bidAskInversionTransform : this.inversionTransform
       if (!transform) {
         const kind = wantsBidAsk ? 'bid/ask ' : ''
-        return fail(
+        return errorResult(
           result,
           `Inversion failed: endpoint "${this.endpointName}" transport "${transportName}" has no ${kind}inversion transform`,
         )
@@ -127,7 +116,7 @@ export abstract class ResponseCache<
       } catch (error) {
         const detail = safeError(error)
         censorLogs(() => logger.warn(`Inversion transform threw: ${detail}`))
-        return fail(result, `Inversion failed: transform threw: ${detail}`)
+        return errorResult(result, `Inversion failed: transform threw: ${detail}`)
       }
     })
 
@@ -155,11 +144,7 @@ export abstract class ResponseCache<
       } catch (error) {
         const detail = safeError(error)
         censorLogs(() => logger.warn(`Result validator threw: ${detail}`))
-        return inversionError(
-          params,
-          result.response.timestamps,
-          `Result validation failed: ${detail}`,
-        )
+        return errorResult({ ...result, params }, `Result validation failed: ${detail}`)
       }
     })
   }

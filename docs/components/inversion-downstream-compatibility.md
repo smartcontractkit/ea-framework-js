@@ -5,7 +5,7 @@ Review checklist for framework release and EA rollout.
 ## No-flag behavior changes
 
 - `resultValidator` skips provider error responses; a throwing validator becomes a per-entry 502 while sibling variants still write.
-- `SseTransport` awaits unsubscribe before subscribe (forced resubscribes put params in both `stale` and `new`; failures retry next cycle).
+- `SseTransport` awaits unsubscribe before subscribe (forced resubscribes put params in both `stale` and `new`). A failed unsubscribe is logged and does not block the subscribe; a failed subscribe retries next cycle.
 
 ## Behavior
 
