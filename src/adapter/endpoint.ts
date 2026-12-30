@@ -11,6 +11,7 @@ import {
   getCanonicalAdapterName,
   canonicalizeAdapterNameKeys,
 } from '../util'
+import { INVERSE_RESPONSE_FIELDS_PARAM, InverseResponseField, InversionTransform } from './inverse'
 import { InputParameters } from '../validation'
 import { AdapterError } from '../validation/error'
 import { TypeFromDefinition } from '../validation/input-params'
@@ -41,6 +42,8 @@ export class AdapterEndpoint<T extends EndpointGenerics> implements AdapterEndpo
   cacheKeyGenerator?: (data: TypeFromDefinition<T['Parameters']>) => string
   customInputValidation?: CustomInputValidator<T>
   customOutputValidation?: CustomOutputValidator | undefined
+  inversionTransform?: InversionTransform<T>
+  invertibleFields?: readonly InverseResponseField[]
 
   /**
    * Optional validator that can be overridden by endpoint subclasses to validate or transform
@@ -86,6 +89,8 @@ export class AdapterEndpoint<T extends EndpointGenerics> implements AdapterEndpo
     this.customInputValidation = params.customInputValidation
     this.customOutputValidation = params.customOutputValidation
     this.overrides = params.overrides
+    this.inversionTransform = params.inversionTransform
+    this.invertibleFields = params.invertibleFields
     this.requestTransforms = [this.symbolOverrider.bind(this), ...(params.requestTransforms || [])]
   }
 
@@ -100,6 +105,18 @@ export class AdapterEndpoint<T extends EndpointGenerics> implements AdapterEndpo
     dependencies: AdapterDependencies,
     adapterSettings: T['Settings'],
   ): Promise<void> {
+    // `param.aliases` starts with the param's own name, so this checks names and aliases
+    const reservedName = INVERSE_RESPONSE_FIELDS_PARAM
+    const reservedParam = this.inputParameters.params.find((param) =>
+      param.aliases.some((alias) => alias.toLowerCase() === reservedName.toLowerCase()),
+    )
+    if (reservedParam) {
+      throw new AdapterError({
+        statusCode: 500,
+        message: `Endpoint "${this.name}" input param "${reservedParam.name}" uses reserved name/alias "${reservedName}". Rename it; it is a framework-reserved request param.`,
+      })
+    }
+
     this.adapterName = adapterName
     const responseCache = new SimpleResponseCache({
       dependencies,
@@ -112,6 +129,7 @@ export class AdapterEndpoint<T extends EndpointGenerics> implements AdapterEndpo
     if (this.resultValidator) {
       responseCache.resultValidator = this.resultValidator.bind(this)
     }
+    responseCache.inversionTransform = this.inversionTransform
 
     const transportDependencies = {
       ...dependencies,

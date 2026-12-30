@@ -11,6 +11,7 @@ import { AdapterError } from '../validation/error'
 import { TypeFromDefinition } from '../validation/input-params'
 import { Adapter } from './basic'
 import { AdapterEndpoint } from './endpoint'
+import type { InverseResponseField, InversionTransform } from './inverse'
 
 export type CustomAdapterSettings = SettingsDefinitionMap & NegatedAdapterSettings
 type NegatedAdapterSettings = {
@@ -157,6 +158,11 @@ export interface BaseAdapterEndpointParams<T extends EndpointGenerics> {
 
   /** Custom output validation. Void function that should throw AdapterError on validation errors */
   customOutputValidation?: CustomOutputValidator
+
+  /** The response fields that a request can ask for inverted with `inverseResponseFields`. */
+  invertibleFields?: readonly InverseResponseField[]
+  /** Inverter used when a request has `inverseResponseFields`. */
+  inversionTransform?: InversionTransform<T>
 
   /** Transforms that will apply to the request before submitting it through the adapter request flow */
   requestTransforms?: RequestTransform<T>[]

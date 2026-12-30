@@ -13,6 +13,8 @@ import {
 } from '../validation/input-params'
 import { AdapterEndpoint } from './endpoint'
 import { Adapter, AdapterEndpointParams, AdapterParams } from './index'
+import { invertPrice } from './inverse'
+import { AdapterInputError } from '../validation/error'
 
 /**
  * Type for the base input parameter config that any [[PriceEndpoint]] must extend
@@ -80,7 +82,14 @@ export type PriceEndpointGenerics = TransportGenerics & {
  * A PriceEndpoint is a specific type of AdapterEndpoint. Meant to comply with standard practices for
  * Data Feeds, its InputParameters must extend the basic ones (base/quote).
  */
-export class PriceEndpoint<T extends PriceEndpointGenerics> extends AdapterEndpoint<T> {}
+export class PriceEndpoint<T extends PriceEndpointGenerics> extends AdapterEndpoint<T> {
+  constructor(params: AdapterEndpointParams<T>) {
+    super(params)
+    // An endpoint that returns bid, mid and ask adds them to `invertibleFields`
+    this.inversionTransform ??= invertPrice<T>
+    this.invertibleFields ??= ['result']
+  }
+}
 
 const buildIncludesMap = (includesFile: IncludesFile) => {
   const includesMap: IncludesMap = {}
@@ -145,6 +154,20 @@ export class PriceAdapter<
           includesDetails?.endpoints === undefined ||
           includesDetails?.endpoints?.includes(req.requestContext.endpointName)
         ) {
+          // The includes inversion handles `result` only, so a quote would keep the provider direction
+          if (
+            includesDetails?.inverse &&
+            priceRequest.requestContext.inverseResponseFields?.includes('bid')
+          ) {
+            throw new AdapterInputError({
+              statusCode: 400,
+              message:
+                `Inverse bid, mid and ask are not supported for includes-inverse pair ` +
+                `${requestData.base}/${requestData.quote}; ` +
+                `use the provider-facing pair instead`,
+            })
+          }
+
           if (includesDetails) {
             requestData.base = includesDetails.from || requestData.base
             requestData.quote = includesDetails.to || requestData.quote
@@ -178,7 +201,6 @@ export class PriceAdapter<
 
       // Deep clone the response, as it may contain objects which won't be cloned by simply destructuring
       const cloneResponse = JSON.parse(JSON.stringify(response))
-
       const inverseResult = 1 / (cloneResponse.result as number)
       cloneResponse.result = inverseResult
       // Check if response data has a result within it
