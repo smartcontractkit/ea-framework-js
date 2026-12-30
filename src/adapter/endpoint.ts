@@ -116,6 +116,7 @@ export class AdapterEndpoint<T extends EndpointGenerics> implements AdapterEndpo
     adapterSettings: T['Settings'],
   ): Promise<void> {
     for (const reservedName of [INVERSION_PARAM, BID_ASK_PARAM]) {
+      // `param.aliases` starts with the param's own name, so this checks names and aliases
       const reservedParam = this.inputParameters.params.find((param) =>
         param.aliases.some((alias) => alias.toLowerCase() === reservedName.toLowerCase()),
       )

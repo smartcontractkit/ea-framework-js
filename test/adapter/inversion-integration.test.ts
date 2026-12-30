@@ -214,13 +214,43 @@ test.serial('bidAsk modes produce the expected cache entries', async (t) => {
 })
 
 test.serial('bidAsk validates raw quotes and rejects inconsistent quotes', async (t) => {
-  const transport = new TestTransport<PriceGenerics>()
-  transport.providerResponse = success({ result: 1.3, bid: 1, ask: 1.2, mid: 1.1 })
-  const testAdapter = await startPrice(t.context, transport)
-  const params = withBidAsk(btcUsd) as PriceParams
-  await testAdapter.request({ endpoint: 'test', ...params })
-  t.is((await getCached(testAdapter.mockCache, transport, params))?.statusCode, 502)
-  await testAdapter.api.close()
+  const quotes: [string, Record<string, number>][] = [
+    ['mid above ask', { result: 1.1, bid: 1, ask: 1.2, mid: 1.3 }],
+    ['no mid and result above ask', { result: 1.3, bid: 1, ask: 1.2 }],
+    ['bid above ask', { result: 1.1, bid: 1.2, ask: 1, mid: 1.1 }],
+  ]
+  for (const [name, quote] of quotes) {
+    const transport = new TestTransport<PriceGenerics>()
+    transport.providerResponse = success(quote)
+    const testAdapter = await startPrice(t.context, transport)
+    const params = withBidAsk(btcUsd) as PriceParams
+    await testAdapter.request({ endpoint: 'test', ...params })
+    t.is((await getCached(testAdapter.mockCache, transport, params))?.statusCode, 502, name)
+    await testAdapter.api.close()
+  }
+})
+
+test.serial('bidAsk keeps a mid that differs from result and inverts both', async (t) => {
+  const quote = { result: 1.3, bid: 1, ask: 1.2, mid: 1.1 }
+  const cases: [string, Record<string, unknown>, Record<string, number>][] = [
+    ['raw', withBidAsk(btcUsd), quote],
+    [
+      'inverse',
+      withBidAsk(withInversion(btcUsd)),
+      { result: 1 / 1.3, bid: 1 / 1.2, ask: 1, mid: 1 / 1.1 },
+    ],
+  ]
+  for (const [name, params, expected] of cases) {
+    const transport = new TestTransport<PriceGenerics>()
+    transport.providerResponse = success(quote)
+    const testAdapter = await startPrice(t.context, transport)
+    const cacheParams = params as PriceParams
+    await testAdapter.request({ endpoint: 'test', ...params })
+    const cached = await getCached(testAdapter.mockCache, transport, cacheParams)
+    t.is(cached?.result, expected['result'], name)
+    t.deepEqual(cached?.data, expected, name)
+    await testAdapter.api.close()
+  }
 })
 
 test.serial('includes-inverse pairs reject bidAsk and compose with inversion', async (t) => {
@@ -321,24 +351,32 @@ test.serial('unsupported requests and reserved input params fail closed', async 
     await testAdapter.api.close()
   }
 
-  const domainParams = new InputParameters({
-    base: { type: 'string', description: 'base', required: true },
-    quote: { type: 'string', description: 'quote', required: true },
-    BidAsk: { type: 'string', description: 'domain param' },
-  } as unknown as typeof priceInputParameters.definition)
-  const adapter = new Adapter({
-    name: 'TEST',
-    endpoints: [
-      new AdapterEndpoint<PriceGenerics>({
-        name: 'test',
-        inputParameters: domainParams as unknown as typeof priceInputParameters,
-        transport: new TestTransport(),
-      }),
+  // A reserved name is rejected as a param name and as an alias, without regard to case
+  const reservedDefinitions: [Record<string, unknown>, RegExp][] = [
+    [{ BidAsk: { type: 'string', description: 'domain param' } }, /reserved name\/alias "bidAsk"/i],
+    [
+      { mode: { type: 'string', description: 'domain param', aliases: ['INVERSION'] } },
+      /reserved name\/alias "inversion"/i,
     ],
-  })
-  await t.throwsAsync(TestAdapter.start(adapter, t.context), {
-    message: /reserved name\/alias "bidAsk"/i,
-  })
+  ]
+  for (const [definition, message] of reservedDefinitions) {
+    const domainParams = new InputParameters({
+      base: { type: 'string', description: 'base', required: true },
+      quote: { type: 'string', description: 'quote', required: true },
+      ...definition,
+    } as unknown as typeof priceInputParameters.definition)
+    const adapter = new Adapter({
+      name: 'TEST',
+      endpoints: [
+        new AdapterEndpoint<PriceGenerics>({
+          name: 'test',
+          inputParameters: domainParams as unknown as typeof priceInputParameters,
+          transport: new TestTransport(),
+        }),
+      ],
+    })
+    await t.throwsAsync(TestAdapter.start(adapter, t.context), { message })
+  }
 })
 
 test.serial('no-flag writes skip validator for errors and isolate throws', async (t) => {
@@ -456,12 +494,22 @@ test('inverse helpers invert fields and reject invalid quotes', (t) => {
     ).data.mid,
     1.1,
   )
+  // A provided mid may differ from result: each one is inverted on its own
+  const separateOutput = invertPriceQuote<PriceGenerics>(
+    priceQuote(1.3, { bid: 1, ask: 1.2, mid: 1.1 }),
+  )
+  t.deepEqual((separateOutput.response as { data: unknown }).data, {
+    result: 1 / 1.3,
+    bid: 1 / 1.2,
+    ask: 1,
+    mid: 1 / 1.1,
+  })
   expect502(
     [
       priceQuote(1.1),
       priceQuote(1.1, { bid: 1.2, ask: 1, mid: 1.1 }),
-      priceQuote(1.1, { bid: 1, ask: 1.2, mid: 1.11 }),
-      priceQuote(1.3, { bid: 1, ask: 1.2, mid: 1.1 }),
+      priceQuote(1.1, { bid: 1, ask: 1.2, mid: 1.3 }),
+      priceQuote(1.3, { bid: 1, ask: 1.2 }),
     ].map((item) => validatePriceQuote<PriceGenerics>(item)),
   )
 })

@@ -211,17 +211,13 @@ const validatePriceQuoteData = (data: PriceQuoteData): string | undefined => {
   if (!isPositiveFinite(bid) || !isPositiveFinite(ask)) {
     return 'bid and ask must be finite positive numbers'
   }
-  const mid = data.mid ?? undefined
-  if (mid !== undefined) {
-    if (!isPositiveFinite(mid)) {
-      return 'mid must be a finite positive number'
-    }
-    if (mid !== result) {
-      return 'mid must equal result'
-    }
+  // An omitted mid is filled from result. A provided mid may differ from result, e.g. a last traded price.
+  const mid = data.mid ?? result
+  if (!isPositiveFinite(mid)) {
+    return 'mid must be a finite positive number'
   }
-  if (bid > ask || result < bid || result > ask) {
-    return 'result must satisfy bid <= result <= ask'
+  if (bid > ask || mid < bid || mid > ask) {
+    return 'bid, ask and mid must satisfy bid <= mid <= ask'
   }
   return undefined
 }
@@ -275,7 +271,6 @@ export const invertPriceQuote = <T extends ProviderResultGenerics>(
     return errorResult(result, outputError)
   }
   data['result'] = invertedResult
-  data['mid'] = invertedResult
   Object.assign(response, { result: invertedResult })
   return { params: result.params, response }
 }
