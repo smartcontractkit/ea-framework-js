@@ -12,6 +12,7 @@ import {
   priceEndpointInputParametersDefinition,
 } from '../../src/adapter'
 import {
+  invertPrice,
   invertPriceQuote,
   invertQuote,
   invertSingleValue,
@@ -52,14 +53,14 @@ const timestamps = {
 }
 const cacheConfig = { CACHE_POLLING_MAX_RETRIES: 20, CACHE_POLLING_SLEEP_MS: 10 }
 const btcUsd = { base: 'BTC', quote: 'USD' } as PriceParams
-const inverse = { enabled: true }
+const quoteFields = ['result', 'bid', 'mid', 'ask']
 const withInversion = <T extends Record<string, unknown>>(p: T): T =>
-  ({ ...p, inversion: inverse }) as T
-const withBidAsk = <T extends Record<string, unknown>>(p: T): T => ({ ...p, bidAsk: true }) as T
+  ({ ...p, inverseResponseFields: ['result'] }) as T
+const withInverseQuote = <T extends Record<string, unknown>>(p: T): T =>
+  ({ ...p, inverseResponseFields: quoteFields }) as T
 
 class TestTransport<T extends TransportGenerics> extends SubscriptionTransport<T> {
   supportsInversion = true
-  supportsBidAsk = true
   providerEntries: TypeFromDefinition<T['Parameters']>[] = []
   providerResponse = {
     data: { result: 4 },
@@ -92,7 +93,7 @@ const lwbaSuccess = (data: Record<string, unknown>) =>
 type PriceOptions = {
   endpoint?: 'plain'
   includes?: ConstructorParameters<typeof PriceAdapter>[0]['includes']
-  quoteFieldsMode?: 'preserve' | 'opt-in'
+  resultOnly?: true
   cacheKeyGenerator?: () => string
 }
 
@@ -119,8 +120,7 @@ const buildPriceAdapter = (
     endpoints: [
       new PriceEndpoint<PriceGenerics>({
         ...endpointParams,
-        supportsBidAsk: true,
-        ...(options.quoteFieldsMode ? { quoteFieldsMode: options.quoteFieldsMode } : {}),
+        ...(options.resultOnly ? {} : { invertibleFields: ['result', 'bid', 'mid', 'ask'] }),
       }),
     ],
     ...(options.includes ? { includes: options.includes } : {}),
@@ -188,32 +188,58 @@ test.serial('raw and inverse variants keep legacy identity and share a subscript
   t.is(raw?.data?.['bid'], 3)
   const inverseParams = withInversion(btcUsd) as PriceParams
   t.is((await getCached(testAdapter.mockCache, transport, inverseParams))?.result, 0.25)
+  // The list is part of the cache key and of the feed ID
+  t.is(
+    transport.responseCache.getCacheKey('test', inverseParams),
+    'TEST-test-test-{"base":"btc","inverseResponseFields":["result"],"quote":"usd"}',
+  )
+  t.is(
+    calculateFeedId({ adapterSettings: buildAdapterSettings({}) }, inverseParams),
+    '{"base":"btc","inverseResponseFields":["result"],"quote":"usd"}',
+  )
+  // An empty list asks for no inversion: it is the raw request
+  const cacheSize = testAdapter.mockCache.cache.size
+  const empty = await testAdapter.request({
+    endpoint: 'test',
+    ...btcUsd,
+    inverseResponseFields: [],
+  })
+  t.is(empty.statusCode, 200)
+  t.is(empty.json().result, 4)
+  t.is(testAdapter.mockCache.cache.size, cacheSize)
 })
 
-test.serial('bidAsk modes produce the expected cache entries', async (t) => {
-  const cases: [string, 'preserve' | 'opt-in', Record<string, unknown>, number, number?][] = [
-    ['raw bidAsk', 'preserve', withBidAsk(btcUsd), 1.1, 1],
-    ['inverse bidAsk', 'preserve', withBidAsk(withInversion(btcUsd)), 1 / 1.1, 1 / 1.2],
-    ['opt-in raw', 'opt-in', btcUsd, 1.1, undefined],
+test.serial('inverse variants return the listed fields, in any order', async (t) => {
+  const inverseQuote = withInverseQuote(btcUsd)
+  const cases: [string, Record<string, unknown>, Record<string, unknown>, number, number?][] = [
+    ['raw keeps the quote', btcUsd, btcUsd, 1.1, 1],
+    ['inverse result only', withInversion(btcUsd), withInversion(btcUsd), 1 / 1.1, undefined],
+    ['inverse quote', inverseQuote, inverseQuote, 1 / 1.1, 1 / 1.2],
+    [
+      'other order and a duplicate',
+      { ...btcUsd, inverseResponseFields: ['ask', 'bid', 'mid', 'result', 'bid'] },
+      inverseQuote,
+      1 / 1.1,
+      1 / 1.2,
+    ],
   ]
-  for (const [name, mode, params, result, bid] of cases) {
+  for (const [name, params, cacheParams, result, bid] of cases) {
     const transport = new TestTransport<PriceGenerics>()
     transport.providerResponse = success({ result: 1.1, bid: 1, ask: 1.2, mid: 1.1 })
-    const testAdapter = await startPrice(t.context, transport, { quoteFieldsMode: mode })
-    const cacheParams = params as PriceParams
+    const testAdapter = await startPrice(t.context, transport)
     await testAdapter.request({ endpoint: 'test', ...params })
-    const cached = await getCached(testAdapter.mockCache, transport, cacheParams)
+    const cached = await getCached(testAdapter.mockCache, transport, cacheParams as PriceParams)
     t.is(cached?.result, result, name)
     t.is(cached?.data?.['bid'], bid, name)
     t.false(
-      transport.providerEntries.some((entry) => 'bidAsk' in entry),
+      transport.providerEntries.some((entry) => 'inverseResponseFields' in entry),
       name,
     )
     await testAdapter.api.close()
   }
 })
 
-test.serial('bidAsk validates raw quotes and rejects inconsistent quotes', async (t) => {
+test.serial('an inverse quote rejects an inconsistent quote', async (t) => {
   const quotes: [string, Record<string, number>][] = [
     ['mid above ask', { result: 1.1, bid: 1, ask: 1.2, mid: 1.3 }],
     ['no mid and result above ask', { result: 1.3, bid: 1, ask: 1.2 }],
@@ -223,22 +249,21 @@ test.serial('bidAsk validates raw quotes and rejects inconsistent quotes', async
     const transport = new TestTransport<PriceGenerics>()
     transport.providerResponse = success(quote)
     const testAdapter = await startPrice(t.context, transport)
-    const params = withBidAsk(btcUsd) as PriceParams
+    const params = withInverseQuote(btcUsd) as PriceParams
     await testAdapter.request({ endpoint: 'test', ...params })
     t.is((await getCached(testAdapter.mockCache, transport, params))?.statusCode, 502, name)
+    // The framework does not check the raw variant: it is what the adapter wrote
+    const raw = await testAdapter.request({ endpoint: 'test', ...btcUsd })
+    t.deepEqual(raw.json().data, quote, name)
     await testAdapter.api.close()
   }
 })
 
-test.serial('bidAsk keeps a mid that differs from result and inverts both', async (t) => {
+test.serial('a mid that differs from result is kept, and both are inverted', async (t) => {
   const quote = { result: 1.3, bid: 1, ask: 1.2, mid: 1.1 }
   const cases: [string, Record<string, unknown>, Record<string, number>][] = [
-    ['raw', withBidAsk(btcUsd), quote],
-    [
-      'inverse',
-      withBidAsk(withInversion(btcUsd)),
-      { result: 1 / 1.3, bid: 1 / 1.2, ask: 1, mid: 1 / 1.1 },
-    ],
+    ['raw', btcUsd, quote],
+    ['inverse', withInverseQuote(btcUsd), { result: 1 / 1.3, bid: 1 / 1.2, ask: 1, mid: 1 / 1.1 }],
   ]
   for (const [name, params, expected] of cases) {
     const transport = new TestTransport<PriceGenerics>()
@@ -253,34 +278,37 @@ test.serial('bidAsk keeps a mid that differs from result and inverts both', asyn
   }
 })
 
-test.serial('includes-inverse pairs reject bidAsk and compose with inversion', async (t) => {
-  const transport = new TestTransport<PriceGenerics>()
-  transport.providerResponse = success({ result: 4, bid: 3, ask: 5, mid: 4 })
-  const testAdapter = await startPrice(t.context, transport, {
-    includes: [{ from: 'ETH', to: 'BTC', includes: [{ from: 'BTC', to: 'ETH', inverse: true }] }],
-  })
-  const legacy = await testAdapter.request({ endpoint: 'test', base: 'ETH', quote: 'BTC' })
-  t.is(legacy.statusCode, 200)
-  t.is(legacy.json().result, 0.25)
-  t.is(legacy.json().data.result, 0.25)
-  t.is(legacy.json().data.bid, 3)
-  const bidAsk = await testAdapter.request({
-    endpoint: 'test',
-    base: 'ETH',
-    quote: 'BTC',
-    bidAsk: true,
-  })
-  t.is(bidAsk.statusCode, 400)
-  t.true(bidAsk.body.includes('bidAsk is not supported'))
-  const inversion = await testAdapter.request({
-    endpoint: 'test',
-    base: 'ETH',
-    quote: 'BTC',
-    inversion: inverse,
-  })
-  t.is(inversion.statusCode, 200)
-  t.is(inversion.json().result, 4)
-})
+test.serial(
+  'includes-inverse pairs reject an inverse quote and compose with inversion',
+  async (t) => {
+    const transport = new TestTransport<PriceGenerics>()
+    transport.providerResponse = success({ result: 4, bid: 3, ask: 5, mid: 4 })
+    const testAdapter = await startPrice(t.context, transport, {
+      includes: [{ from: 'ETH', to: 'BTC', includes: [{ from: 'BTC', to: 'ETH', inverse: true }] }],
+    })
+    const legacy = await testAdapter.request({ endpoint: 'test', base: 'ETH', quote: 'BTC' })
+    t.is(legacy.statusCode, 200)
+    t.is(legacy.json().result, 0.25)
+    t.is(legacy.json().data.result, 0.25)
+    t.is(legacy.json().data.bid, 3)
+    const inverseQuote = await testAdapter.request({
+      endpoint: 'test',
+      base: 'ETH',
+      quote: 'BTC',
+      inverseResponseFields: quoteFields,
+    })
+    t.is(inverseQuote.statusCode, 400)
+    t.true(inverseQuote.body.includes('are not supported for includes-inverse pair'))
+    const inversion = await testAdapter.request({
+      endpoint: 'test',
+      base: 'ETH',
+      quote: 'BTC',
+      inverseResponseFields: ['result'],
+    })
+    t.is(inversion.statusCode, 200)
+    t.is(inversion.json().result, 4)
+  },
+)
 
 test.serial('LwbaEndpoint keeps raw quotes, inverts quotes and rejects missing mid', async (t) => {
   const transport = new TestTransport<LwbaGenerics>()
@@ -288,16 +316,30 @@ test.serial('LwbaEndpoint keeps raw quotes, inverts quotes and rejects missing m
   const testAdapter = await startLwba(t.context, transport)
   const raw = await testAdapter.request({ endpoint: 'test', base: 'BTC', quote: 'USD' })
   t.deepEqual(raw.json().data, { bid: 1, mid: 1.1, ask: 1.2 })
+  const lwbaFields = ['bid', 'mid', 'ask']
   const inverseResponse = await testAdapter.request({
     endpoint: 'test',
     base: 'BTC',
     quote: 'USD',
-    inversion: inverse,
+    inverseResponseFields: lwbaFields,
   })
   const data = inverseResponse.json().data as { bid: number; mid: number; ask: number }
   t.is(data.bid, 1 / 1.2)
   t.is(data.mid, 1 / 1.1)
   t.is(data.ask, 1)
+  for (const [fields, message] of [
+    [['result'], 'cannot invert: result'],
+    [['bid', 'ask'], 'together'],
+  ] as [string[], string][]) {
+    const rejected = await testAdapter.request({
+      endpoint: 'test',
+      base: 'BTC',
+      quote: 'USD',
+      inverseResponseFields: fields,
+    })
+    t.is(rejected.statusCode, 400, message)
+    t.true(rejected.body.includes(message), message)
+  }
   await testAdapter.api.close()
 
   const missingMid = new TestTransport<LwbaGenerics>()
@@ -305,7 +347,7 @@ test.serial('LwbaEndpoint keeps raw quotes, inverts quotes and rejects missing m
   const missingAdapter = await startLwba(t.context, missingMid)
   for (const request of [
     { endpoint: 'test', base: 'BTC', quote: 'USD' },
-    { endpoint: 'test', base: 'BTC', quote: 'USD', inversion: inverse },
+    { endpoint: 'test', base: 'BTC', quote: 'USD', inverseResponseFields: lwbaFields },
   ]) {
     t.is((await missingAdapter.request(request)).statusCode, 502)
   }
@@ -337,10 +379,51 @@ test.serial('unsupported requests and reserved input params fail closed', async 
       'custom cache key',
       new TestTransport(),
       { cacheKeyGenerator: () => 'custom-key' },
-      withBidAsk(btcUsd),
-      'cannot use bidAsk with a custom cacheKeyGenerator',
+      withInversion(btcUsd),
+      'cannot use inversion with a custom cacheKeyGenerator',
     ],
-    ['bidask typo', new TestTransport(), undefined, { ...btcUsd, bidask: true }, 'use "bidAsk"'],
+    [
+      'name in another case',
+      new TestTransport(),
+      undefined,
+      { ...btcUsd, inverseresponsefields: ['result'] },
+      'use "inverseResponseFields"',
+    ],
+    [
+      'not a list',
+      new TestTransport(),
+      undefined,
+      { ...btcUsd, inverseResponseFields: 'result' },
+      'must be an array of field names',
+    ],
+    [
+      'unknown field',
+      new TestTransport(),
+      undefined,
+      { ...btcUsd, inverseResponseFields: ['result', 'last'] },
+      'unsupported fields: last',
+    ],
+    [
+      'part of a quote',
+      new TestTransport(),
+      undefined,
+      { ...btcUsd, inverseResponseFields: ['result', 'bid', 'ask'] },
+      'must list bid, mid, ask together',
+    ],
+    [
+      'quote without result',
+      new TestTransport(),
+      undefined,
+      { ...btcUsd, inverseResponseFields: ['bid', 'mid', 'ask'] },
+      'must include result',
+    ],
+    [
+      'endpoint without a quote',
+      new TestTransport(),
+      { resultOnly: true },
+      withInverseQuote(btcUsd),
+      'cannot invert: bid, mid, ask',
+    ],
   ]
   for (const [name, transport, options, params, message] of cases) {
     const testAdapter = await startPrice(t.context, transport, options)
@@ -352,11 +435,12 @@ test.serial('unsupported requests and reserved input params fail closed', async 
   }
 
   // A reserved name is rejected as a param name and as an alias, without regard to case
+  const reservedMessage = /reserved name\/alias "inverseResponseFields"/
   const reservedDefinitions: [Record<string, unknown>, RegExp][] = [
-    [{ BidAsk: { type: 'string', description: 'domain param' } }, /reserved name\/alias "bidAsk"/i],
+    [{ InverseResponseFields: { type: 'string', description: 'domain param' } }, reservedMessage],
     [
-      { mode: { type: 'string', description: 'domain param', aliases: ['INVERSION'] } },
-      /reserved name\/alias "inversion"/i,
+      { mode: { type: 'string', description: 'domain param', aliases: ['INVERSERESPONSEFIELDS'] } },
+      reservedMessage,
     ],
   ]
   for (const [definition, message] of reservedDefinitions) {
@@ -493,6 +577,19 @@ test('inverse helpers invert fields and reject invalid quotes', (t) => {
       }
     ).data.mid,
     1.1,
+  )
+  // The default inverter of a price endpoint follows the listed fields
+  const full = priceQuote(1.1, { bid: 1, ask: 1.2, mid: 1.1 })
+  t.deepEqual((invertPrice<PriceGenerics>(full, ['result']).response as { data: unknown }).data, {
+    result: 1 / 1.1,
+  })
+  t.deepEqual(
+    (
+      invertPrice<PriceGenerics>(full, ['result', 'bid', 'mid', 'ask']).response as {
+        data: unknown
+      }
+    ).data,
+    { result: 1 / 1.1, bid: 1 / 1.2, ask: 1, mid: 1 / 1.1 },
   )
   // A provided mid may differ from result: each one is inverted on its own
   const separateOutput = invertPriceQuote<PriceGenerics>(

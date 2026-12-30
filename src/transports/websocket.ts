@@ -219,7 +219,6 @@ export class WebSocketTransport<
   T extends WebsocketTransportGenerics,
 > extends StreamingTransport<T> {
   supportsInversion = true
-  supportsBidAsk = true
   wsConnection?: WebSocket
   currentUrl = ''
   lastMessageReceivedAt = 0

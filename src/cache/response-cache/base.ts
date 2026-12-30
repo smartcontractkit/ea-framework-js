@@ -1,11 +1,10 @@
-import { AdapterDependencies, type QuoteFieldsMode } from '../../adapter'
+import { AdapterDependencies } from '../../adapter'
 import type { ProviderResultGenerics } from '../../util/types'
 import {
-  hasBidAskEnabled,
+  getInverseResponseFields,
   hasInversionEnabled,
   inversionError,
   InversionTransform,
-  stripQuoteFields,
 } from '../../adapter/inverse'
 import { AdapterSettings } from '../../config'
 import {
@@ -48,10 +47,7 @@ export abstract class ResponseCache<
   adapterSettings: AdapterSettings
   dependencies: AdapterDependencies
   resultValidator?: (result: TimestampedProviderResult<T>) => TimestampedProviderResult<T>
-  bidAskResultValidator?: (result: TimestampedProviderResult<T>) => TimestampedProviderResult<T>
   inversionTransform?: InversionTransform<T>
-  bidAskInversionTransform?: InversionTransform<T>
-  quoteFieldsMode: QuoteFieldsMode = 'preserve'
 
   constructor({
     inputParameters,
@@ -83,47 +79,20 @@ export abstract class ResponseCache<
    * @param results - the entries to write to the cache
    */
   async write(transportName: string, results: TimestampedProviderResult<T>[]): Promise<void> {
-    // Opt-in endpoints keep legacy variants result-only even when a bid/ask variant is active.
-    let prepared =
-      this.quoteFieldsMode === 'opt-in'
-        ? results.map((result) => {
-            return hasBidAskEnabled(result.params)
-              ? result
-              : { params: result.params, response: stripQuoteFields(result.response) }
-          })
-        : results
-
-    const bidAskValidator = this.bidAskResultValidator
-    if (bidAskValidator) {
-      prepared = prepared.map((result) => {
-        if (!hasBidAskEnabled(result.params) || result.response.errorMessage) {
-          return result
-        }
-        try {
-          return bidAskValidator(result)
-        } catch (error) {
-          const detail = safeError(error)
-          censorLogs(() => logger.warn(`Bid/ask result validator threw: ${detail}`))
-          return fail(result, `Bid/ask validation failed: ${detail}`)
-        }
-      })
-    }
-
-    const transformed = prepared.map((result) => {
-      if (!hasInversionEnabled(result.params) || result.response.errorMessage) {
+    const transformed = results.map((result) => {
+      const fields = getInverseResponseFields(result.params)
+      if (!fields.length || result.response.errorMessage) {
         return result
       }
-      const wantsBidAsk = hasBidAskEnabled(result.params)
-      const transform = wantsBidAsk ? this.bidAskInversionTransform : this.inversionTransform
+      const transform = this.inversionTransform
       if (!transform) {
-        const kind = wantsBidAsk ? 'bid/ask ' : ''
         return fail(
           result,
-          `Inversion failed: endpoint "${this.endpointName}" transport "${transportName}" has no ${kind}inversion transform`,
+          `Inversion failed: endpoint "${this.endpointName}" transport "${transportName}" has no inversion transform`,
         )
       }
       try {
-        return transform(result)
+        return transform(result, fields)
       } catch (error) {
         const detail = safeError(error)
         censorLogs(() => logger.warn(`Inversion transform threw: ${detail}`))

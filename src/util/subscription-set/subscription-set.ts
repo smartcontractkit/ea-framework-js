@@ -29,8 +29,7 @@ export class VariantSubscriptionSet<T> implements SubscriptionSet<T> {
       typeof value === 'object' &&
       value !== null &&
       !Array.isArray(value) &&
-      (Object.prototype.hasOwnProperty.call(value, 'inversion') ||
-        Object.prototype.hasOwnProperty.call(value, 'bidAsk'))
+      Object.prototype.hasOwnProperty.call(value, 'inverseResponseFields')
     return flagged ? this.variantSet.add(value, ttl, key) : this.baseSet.add(value, ttl, key)
   }
 

@@ -11,7 +11,7 @@ import { AdapterError } from '../validation/error'
 import { TypeFromDefinition } from '../validation/input-params'
 import { Adapter } from './basic'
 import { AdapterEndpoint } from './endpoint'
-import type { InversionTransform } from './inverse'
+import type { InverseResponseField, InversionTransform } from './inverse'
 
 export type CustomAdapterSettings = SettingsDefinitionMap & NegatedAdapterSettings
 type NegatedAdapterSettings = {
@@ -124,9 +124,6 @@ export interface EndpointRateLimitingConfig {
  */
 export type EndpointGenerics = TransportGenerics
 
-/** `preserve` keeps emitted quote fields; `opt-in` strips them unless the request has `bidAsk: true`. */
-export type QuoteFieldsMode = 'preserve' | 'opt-in'
-
 export type CustomInputValidator<T extends EndpointGenerics> = (
   input: AdapterRequest<TypeFromDefinition<T['Parameters']>>,
   adapterSettings: T['Settings'],
@@ -162,14 +159,10 @@ export interface BaseAdapterEndpointParams<T extends EndpointGenerics> {
   /** Custom output validation. Void function that should throw AdapterError on validation errors */
   customOutputValidation?: CustomOutputValidator
 
-  /** Whether the endpoint can emit and preserve bid/ask/mid quote fields. */
-  supportsBidAsk?: boolean
-  /** Inverter used when a request enables inversion. */
+  /** The response fields that a request can ask for inverted with `inverseResponseFields`. */
+  invertibleFields?: readonly InverseResponseField[]
+  /** Inverter used when a request has `inverseResponseFields`. */
   inversionTransform?: InversionTransform<T>
-  /** Inverter used when a request asks for bid/ask quote fields and inversion. */
-  bidAskInversionTransform?: InversionTransform<T>
-  /** How to treat quote fields for requests that did not opt into bid/ask. Default `preserve`. */
-  quoteFieldsMode?: QuoteFieldsMode
 
   /** Transforms that will apply to the request before submitting it through the adapter request flow */
   requestTransforms?: RequestTransform<T>[]

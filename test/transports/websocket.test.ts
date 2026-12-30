@@ -3,8 +3,7 @@ import { installTimers } from '../helper'
 import untypedTest, { TestFn } from 'ava'
 import { Server } from 'mock-socket'
 import WebSocket from 'ws'
-import { Adapter, AdapterEndpoint, EndpointContext } from '../../src/adapter'
-import { invertPriceQuote, invertSingleValue, validatePriceQuote } from '../../src/adapter/inverse'
+import { Adapter, AdapterEndpoint, EndpointContext, invertPrice } from '../../src/adapter'
 import { AdapterConfig, EmptyCustomSettings } from '../../src/config'
 import { metrics as eaMetrics } from '../../src/metrics'
 import {
@@ -2218,17 +2217,14 @@ class QuoteWebSocketEndpoint extends AdapterEndpoint<WebSocketTypes> {
       name: 'test',
       inputParameters,
       transport,
-      supportsBidAsk: true,
-      quoteFieldsMode: 'opt-in',
+      invertibleFields: ['result', 'bid', 'mid', 'ask'],
+      inversionTransform: invertPrice<WebSocketTypes>,
     })
-    this.inversionTransform = invertSingleValue<WebSocketTypes>
-    this.bidAskInversionTransform = invertPriceQuote<WebSocketTypes>
-    this.bidAskResultValidator = validatePriceQuote<WebSocketTypes>
   }
 }
 
 test.serial(
-  'websocket variants write raw, inverse and bidAsk entries from one provider push',
+  'websocket variants write raw and inverse entries from one provider push',
   async (t) => {
     const base = 'BTC'
     const quote = 'USD'
@@ -2255,9 +2251,8 @@ test.serial(
 
     const requests = [
       { base, quote },
-      { base, quote, inversion: { enabled: true } },
-      { base, quote, bidAsk: true },
-      { base, quote, bidAsk: true, inversion: { enabled: true } },
+      { base, quote, inverseResponseFields: ['result'] },
+      { base, quote, inverseResponseFields: ['result', 'bid', 'mid', 'ask'] },
     ]
     for (const [index, requestData] of requests.entries()) {
       await testAdapter.startBackgroundExecuteThenGetResponse(t, {
@@ -2272,9 +2267,8 @@ test.serial(
       results.push([result, data.bid, data.ask])
     }
     t.deepEqual(results, [
-      [value, undefined, undefined],
-      [1 / value, undefined, undefined],
       [value, 1, 1.2],
+      [1 / value, undefined, undefined],
       [1 / value, 1 / 1.2, 1],
     ])
 

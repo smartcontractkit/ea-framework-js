@@ -37,18 +37,18 @@ test('variant subscription set keeps flagged entries out of the base set', async
   const subscriptionSet = new VariantSubscriptionSet(base, variant)
 
   const raw = { quote: 'JPY' }
-  const inverse = { ...raw, inversion: { enabled: true } }
-  const bidAsk = { ...raw, bidAsk: true }
+  const inverse = { ...raw, inverseResponseFields: ['result'] }
+  const inverseQuote = { ...raw, inverseResponseFields: ['result', 'bid', 'mid', 'ask'] }
 
   await Promise.all([
     subscriptionSet.add(raw, 10000, 'raw'),
     subscriptionSet.add(inverse, 10000, 'inverse'),
-    subscriptionSet.add(bidAsk, 10000, 'bidAsk'),
+    subscriptionSet.add(inverseQuote, 10000, 'inverseQuote'),
   ])
 
   t.deepEqual(await base.getAll(), [raw])
-  t.deepEqual(await variant.getAll(), [inverse, bidAsk])
-  t.deepEqual(await subscriptionSet.getAll(), [raw, inverse, bidAsk])
+  t.deepEqual(await variant.getAll(), [inverse, inverseQuote])
+  t.deepEqual(await subscriptionSet.getAll(), [raw, inverse, inverseQuote])
   t.is(subscriptionSet.get('raw'), raw)
   t.is(subscriptionSet.get('inverse'), inverse)
 })

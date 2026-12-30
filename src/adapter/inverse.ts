@@ -7,13 +7,18 @@ import type {
 } from '../util/types'
 import { AdapterInputError } from '../validation/error'
 
-export const INVERSION_PARAM = 'inversion'
-export const BID_ASK_PARAM = 'bidAsk'
-export type InversionRequestConfig = { enabled: boolean }
+export const INVERSE_RESPONSE_FIELDS_PARAM = 'inverseResponseFields'
+/** The response fields that a request can ask for inverted, in the order used for cache keys. */
+export const INVERSE_RESPONSE_FIELDS = ['result', 'bid', 'mid', 'ask'] as const
+export type InverseResponseField = (typeof INVERSE_RESPONSE_FIELDS)[number]
+/** Inverts a provider result. `fields` is the validated `inverseResponseFields` of the request. */
 export type InversionTransform<T extends ProviderResultGenerics> = (
   result: TimestampedProviderResult<T>,
+  fields: readonly InverseResponseField[],
 ) => TimestampedProviderResult<T>
 
+// A quote inverts as a whole (bid' = 1/ask), so a request lists these together or not at all
+const QUOTE_GROUP = ['bid', 'mid', 'ask'] as const
 const QUOTE_FIELDS = ['bid', 'ask', 'mid', 'bidSize', 'askSize'] as const
 const hasOwn = (value: object, key: string): boolean =>
   Object.prototype.hasOwnProperty.call(value, key)
@@ -51,63 +56,51 @@ const errorResult = <T extends ProviderResultGenerics>(
 ): TimestampedProviderResult<T> =>
   inversionError(result.params, result.response.timestamps, message)
 
-export const validateInversionRequestConfig = (config: unknown): InversionRequestConfig => {
-  if (config === false) {
-    return { enabled: false }
+/**
+ * Validates the `inverseResponseFields` of a request.
+ * Returns the fields without duplicates and in a fixed order, so the order in the request does not change the cache key.
+ * An empty list means no inversion.
+ */
+export const validateInverseResponseFields = (value: unknown): InverseResponseField[] => {
+  const param = `[Param: ${INVERSE_RESPONSE_FIELDS_PARAM}]`
+  if (!Array.isArray(value) || value.some((field) => typeof field !== 'string')) {
+    throw inputError(`${param} must be an array of field names`)
   }
-  if (!isRecord(config)) {
-    throw inputError(`[Param: ${INVERSION_PARAM}] must be an object`)
-  }
-  const unknownKeys = Object.keys(config).filter((key) => key !== 'enabled')
-  if (unknownKeys.length) {
+  const known: readonly string[] = INVERSE_RESPONSE_FIELDS
+  const unknownFields = value.filter((field) => !known.includes(field))
+  if (unknownFields.length) {
     throw inputError(
-      `[Param: ${INVERSION_PARAM}] contains unsupported keys: ${unknownKeys.join(', ')}`,
+      `${param} contains unsupported fields: ${unknownFields.join(', ')}. Supported fields: ${known.join(', ')}`,
     )
   }
-  if (typeof config['enabled'] !== 'boolean') {
-    throw inputError(`[Param: ${INVERSION_PARAM}.enabled] must be a boolean`)
+  const fields = INVERSE_RESPONSE_FIELDS.filter((field) => value.includes(field))
+  const quoteFields = QUOTE_GROUP.filter((field) => fields.includes(field))
+  if (quoteFields.length && quoteFields.length !== QUOTE_GROUP.length) {
+    throw inputError(`${param} must list ${QUOTE_GROUP.join(', ')} together`)
   }
-  return { enabled: config['enabled'] }
+  return fields
 }
 
-export const validateBidAskRequestConfig = (value: unknown): boolean => {
-  if (typeof value !== 'boolean') {
-    throw inputError(`[Param: ${BID_ASK_PARAM}] must be a boolean`)
+/** The validated `inverseResponseFields` of request params; empty when the request has none. */
+export const getInverseResponseFields = (params: unknown): readonly InverseResponseField[] => {
+  if (!isRecord(params) || !hasOwn(params, INVERSE_RESPONSE_FIELDS_PARAM)) {
+    return []
   }
-  return value
+  const fields = params[INVERSE_RESPONSE_FIELDS_PARAM]
+  return Array.isArray(fields) ? (fields as InverseResponseField[]) : []
 }
 
-export const hasBidAskEnabled = (params: unknown): boolean =>
-  isRecord(params) && hasOwn(params, BID_ASK_PARAM) && params[BID_ASK_PARAM] === true
+export const hasInversionEnabled = (params: unknown): boolean =>
+  getInverseResponseFields(params).length > 0
 
-export const hasInversionEnabled = (params: unknown): boolean => {
-  if (!isRecord(params) || !hasOwn(params, INVERSION_PARAM)) {
-    return false
-  }
-  const config = params[INVERSION_PARAM]
-  return isRecord(config) && config['enabled'] === true
-}
-
+/** The params without `inverseResponseFields`: what the provider is asked for. */
 export const toProviderParams = <T extends Record<string, unknown>>(params: T): T => {
-  if (!hasOwn(params, INVERSION_PARAM) && !hasOwn(params, BID_ASK_PARAM)) {
+  if (!hasOwn(params, INVERSE_RESPONSE_FIELDS_PARAM)) {
     return params
   }
   const copy = { ...params }
-  delete copy[INVERSION_PARAM]
-  delete copy[BID_ASK_PARAM]
+  delete copy[INVERSE_RESPONSE_FIELDS_PARAM]
   return copy
-}
-
-export const stripQuoteFields = <T>(response: T): T => {
-  const data = (response as { data?: unknown }).data
-  if (!isRecord(data) || !QUOTE_FIELDS.some((field) => hasOwn(data, field))) {
-    return response
-  }
-  const stripped = { ...data }
-  for (const field of QUOTE_FIELDS) {
-    delete stripped[field]
-  }
-  return { ...response, data: stripped } as T
 }
 
 export const invertSingleValue = <T extends ProviderResultGenerics>(
@@ -273,4 +266,12 @@ export const invertPriceQuote = <T extends ProviderResultGenerics>(
   data['result'] = invertedResult
   Object.assign(response, { result: invertedResult })
   return { params: result.params, response }
+}
+
+/** Default inverter of a PriceEndpoint: the result alone, or the result with its quote. */
+export const invertPrice = <T extends ProviderResultGenerics>(
+  result: TimestampedProviderResult<T>,
+  fields: readonly InverseResponseField[],
+): TimestampedProviderResult<T> => {
+  return fields.includes('bid') ? invertPriceQuote(result) : invertSingleValue(result)
 }

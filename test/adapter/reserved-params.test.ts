@@ -1,15 +1,10 @@
 import test from 'ava'
 import { InputParameters } from '../../src/validation'
 
-test('reserved input params are rejected at compile time', (t) => {
-  const invalidInversion = new InputParameters({
-    // @ts-expect-error inversion is a framework-reserved request param
-    inversion: { type: 'string', description: 'domain inversion mode' },
+test('the reserved input param is rejected at compile time', (t) => {
+  const invalid = new InputParameters({
+    // @ts-expect-error inverseResponseFields is a framework-reserved request param
+    inverseResponseFields: { type: 'string', description: 'domain field list' },
   })
-  const invalidBidAsk = new InputParameters({
-    // @ts-expect-error bidAsk is a framework-reserved request param
-    bidAsk: { type: 'boolean', description: 'domain bid/ask mode' },
-  })
-  t.truthy(invalidInversion)
-  t.truthy(invalidBidAsk)
+  t.truthy(invalid)
 })

@@ -83,17 +83,24 @@ To understand where the inverses are applied, please refer to the [Request Valid
 
 ## Request-driven inversion
 
-Opt-in per request on the cache-write path: `inversion: { enabled: true }`; `inversion: false` / `{ enabled: false }` are no-ops.
+A request asks for the inverse of a provider pair with `inverseResponseFields`, a list of the response fields it wants inverted. The inversion happens on the cache-write path.
 
-- `PriceEndpoint` inverts `data.result` and mirrors top-level `result`; `LwbaEndpoint` inverts the full quote (`bid' = 1/ask`, `ask' = 1/bid`, `mid' = 1/mid`). Inversion is atomic (502 on an invalid quote), never inverts provider errors, swaps `bidSize`/`askSize`; size validity belongs to asset-class policy (OPDATA-9200). `resultValidator` runs after inversion on inverse variants; a throw becomes a per-entry 502.
-- `bidAsk: true` is a separate opt-in flag (not implied by inversion). `PriceEndpoint` exposes `data.bid`/`ask`/`mid`; an omitted `mid` is filled from `result`, and a provided `mid` may differ from `result`; a quote that breaks `bid <= mid <= ask` returns 502. With inversion, the full quote inverts and `mid` and `result` invert separately (`mid' = 1/mid`, `result' = 1/result`). Without `bidAsk`, inversion strips quote fields from result-only variants.
-- `bidAsk` must be boolean (`false` no-op). Non-boolean values, endpoints without `supportsBidAsk: true`, unsupported transports, and custom `cacheKeyGenerator`s return 400. `quoteFieldsMode` is `preserve` (default, keeps emitted fields like ICE) or `opt-in` (strips unless `bidAsk: true`, keeping legacy feeds byte-identical).
-- `bidAsk` on an `includes.json` inverse pair returns 400; use the provider-facing pair with `inversion`. Explicit inversion composes with includes; inverse display pairs cancel.
-- No flag, `false`, or `{ enabled: false }` keeps keys, feed IDs, response shape, and subscriptions unchanged. Enabled flags are part of params, so variants get distinct keys/feed IDs. Misnamed flags (`bidask`, `Inversion`) return 400.
-- Subscription transports strip flags before provider calls, sharing one subscription; flagged entries use a separate Redis set and `getAll()` returns the union. The HTTP and WS transports support both; `SseTransport` supports neither and returns 400; custom transports set `supportsInversion`/`supportsBidAsk` and write via `writeResults`; custom endpoints pass transform params. Foreground/composite transports return 400.
-- Streams shim forwards both flags; RDD/NOP gate on deployed version because mixed versions drop unknown flags. `inversion` and `bidAsk` are reserved input param names/aliases (startup fails if declared).
+```json
+{ "base": "USD", "quote": "JPY", "inverseResponseFields": ["result"] }
+{ "base": "USD", "quote": "JPY", "inverseResponseFields": ["result", "bid", "mid", "ask"] }
+```
 
-See [Inversion / Bid-Ask Downstream Compatibility](./inversion-downstream-compatibility.md) for the rollout matrix.
+- Fields: `result`, `bid`, `mid`, `ask`. `bid`, `mid` and `ask` are listed together or not at all, because a quote inverts as a whole (`bid' = 1/ask`, `ask' = 1/bid`, `mid' = 1/mid`). Order and duplicates do not matter: the list is stored in a fixed order, so they do not change the cache key.
+- No list, or an empty list, keeps the response, cache key, feed ID and subscriptions unchanged. A direct pair needs no request param for `bid`, `mid` and `ask`: an endpoint that has them returns them always.
+- An endpoint declares what it can invert in `invertibleFields`. `PriceEndpoint` defaults to `['result']`; an endpoint that returns a quote sets `['result', 'bid', 'mid', 'ask']`. `LwbaEndpoint` uses `['bid', 'mid', 'ask']`. On an endpoint that returns `result`, the list must include `result`, because a response has one direction.
+- `["result"]` inverts `data.result`, mirrors top-level `result` and leaves the quote fields out of the response. With the quote listed, an omitted `mid` is filled from `result`, a provided `mid` may differ from `result`, and the two invert separately. `bidSize` and `askSize` are swapped when present; size validity belongs to asset-class policy (OPDATA-9200).
+- Inversion is atomic: a quote that is incomplete or breaks `bid <= mid <= ask` returns 502 for the inverse variant. Provider errors are never inverted. `resultValidator` runs after inversion on inverse variants; a throw becomes a per-entry 502.
+- These requests return 400: a value that is not a list of field names, an unknown field, part of a quote, a field the endpoint does not declare, a transport without `supportsInversion`, a custom `cacheKeyGenerator`, and the name in another case (`inverseresponsefields`).
+- Inverse `bid`, `mid` and `ask` on an `includes.json` inverse pair return 400; use the provider-facing pair. `["result"]` composes with includes, so on an inverse display pair the two cancel.
+- The list is part of the params, so an inverse variant has its own cache key and feed ID. Subscription transports strip it before provider calls and share one subscription; inverse entries use a separate Redis set and `getAll()` returns the union. The HTTP and WS transports support inversion; `SseTransport` does not and returns 400; custom transports set `supportsInversion` and write via `writeResults`; custom endpoints pass `inversionTransform` and `invertibleFields`. Foreground and composite transports return 400.
+- The Streams shim forwards the list; RDD/NOP gate on the deployed version because an older framework drops an unknown param. `inverseResponseFields` is a reserved input param name and alias (startup fails if an endpoint declares it).
+
+See [Inversion Downstream Compatibility](./inversion-downstream-compatibility.md) for the rollout matrix.
 
 ## Request Transforms
 

@@ -57,8 +57,8 @@ export interface Transport<T extends TransportGenerics> {
   name: string
   responseCache: ResponseCache<T>
 
+  /** Whether the transport writes results through `writeResults`, which inversion requires. */
   supportsInversion?: boolean
-  supportsBidAsk?: boolean
 
   /**
    * Initializes the transport in the Adapter context.

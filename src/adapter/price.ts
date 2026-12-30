@@ -13,7 +13,7 @@ import {
 } from '../validation/input-params'
 import { AdapterEndpoint } from './endpoint'
 import { Adapter, AdapterEndpointParams, AdapterParams } from './index'
-import { invertPriceQuote, invertSingleValue, validatePriceQuote } from './inverse'
+import { invertPrice } from './inverse'
 import { AdapterInputError } from '../validation/error'
 
 /**
@@ -85,12 +85,9 @@ export type PriceEndpointGenerics = TransportGenerics & {
 export class PriceEndpoint<T extends PriceEndpointGenerics> extends AdapterEndpoint<T> {
   constructor(params: AdapterEndpointParams<T>) {
     super(params)
-    this.inversionTransform ??= invertSingleValue<T>
-    this.supportsBidAsk = params.supportsBidAsk ?? false
-    if (this.supportsBidAsk) {
-      this.bidAskInversionTransform ??= invertPriceQuote<T>
-      this.bidAskResultValidator ??= validatePriceQuote<T>
-    }
+    // An endpoint that returns bid, mid and ask adds them to `invertibleFields`
+    this.inversionTransform ??= invertPrice<T>
+    this.invertibleFields ??= ['result']
   }
 }
 
@@ -157,13 +154,17 @@ export class PriceAdapter<
           includesDetails?.endpoints === undefined ||
           includesDetails?.endpoints?.includes(req.requestContext.endpointName)
         ) {
-          if (includesDetails?.inverse && priceRequest.requestContext.requestBidAsk) {
+          // The includes inversion handles `result` only, so a quote would keep the provider direction
+          if (
+            includesDetails?.inverse &&
+            priceRequest.requestContext.inverseResponseFields?.includes('bid')
+          ) {
             throw new AdapterInputError({
               statusCode: 400,
               message:
-                `bidAsk is not supported for includes-inverse pair ` +
+                `Inverse bid, mid and ask are not supported for includes-inverse pair ` +
                 `${requestData.base}/${requestData.quote}; ` +
-                `use the provider-facing pair with inversion instead`,
+                `use the provider-facing pair instead`,
             })
           }
 

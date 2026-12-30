@@ -1,6 +1,6 @@
 /** Keeps one provider subscription per provider-facing params and fans results out to variants. */
 import type { TransportGenerics } from '..'
-import { hasBidAskEnabled, hasInversionEnabled, toProviderParams } from '../../adapter/inverse'
+import { hasInversionEnabled, toProviderParams } from '../../adapter/inverse'
 import { calculateParamsKey } from '../../cache'
 import { censorLogs, makeLogger } from '../../util'
 import type { TimestampedProviderResult } from '../../util/types'
@@ -17,19 +17,13 @@ export const calculateProviderParamsKey = (params: Record<string, unknown>): str
 
 export class ProviderVariantResolver<T extends TransportGenerics> {
   private variants = new Map<string, Params<T>[]>()
-  private bidAskKeys = new Set<string>()
-  private appliedBidAskKeys = new Set<string>()
-  private bidAskDemandChanged = false
   private providerKeys = new Set<string>()
   private unmatchedKeys = new Set<string>()
 
   group(entries: Params<T>[]): Params<T>[] {
-    const hasVariant = entries.some(
-      (entry) => hasInversionEnabled(entry) || hasBidAskEnabled(entry),
-    )
-    this.reset()
-    if (!hasVariant) {
-      this.updateDemand()
+    this.variants.clear()
+    this.providerKeys.clear()
+    if (!entries.some((entry) => hasInversionEnabled(entry))) {
       return entries
     }
 
@@ -41,40 +35,14 @@ export class ProviderVariantResolver<T extends TransportGenerics> {
     this.providerKeys = new Set(groups.keys())
     const result: Params<T>[] = []
     for (const [key, group] of groups) {
-      const wantsBidAsk = group.some((entry) => hasBidAskEnabled(entry))
-      if (!wantsBidAsk && !group.some((entry) => hasInversionEnabled(entry))) {
+      if (!group.some((entry) => hasInversionEnabled(entry))) {
         result.push(group[0])
         continue
       }
       this.variants.set(key, group)
-      if (wantsBidAsk) {
-        this.bidAskKeys.add(key)
-      }
       result.push(toProviderParams(group[0] as Record<string, unknown>) as Params<T>)
     }
-    this.updateDemand()
     return result
-  }
-
-  hasBidAskDemandChange(): boolean {
-    return this.bidAskDemandChanged
-  }
-
-  acknowledgeBidAskDemandChange(): void {
-    this.appliedBidAskKeys = new Set(this.bidAskKeys)
-    this.bidAskDemandChanged = false
-  }
-
-  bidAskDemandChangeKeys(): Set<string> {
-    return new Set(
-      [...this.bidAskKeys, ...this.appliedBidAskKeys].filter(
-        (key) => this.bidAskKeys.has(key) !== this.appliedBidAskKeys.has(key),
-      ),
-    )
-  }
-
-  wantsBidAsk(params: Params<T> | Record<string, unknown>): boolean {
-    return this.bidAskKeys.has(calculateProviderParamsKey(params as Record<string, unknown>))
   }
 
   resolve(results: TimestampedProviderResult<T>[]): TimestampedProviderResult<T>[] {
@@ -92,18 +60,6 @@ export class ProviderVariantResolver<T extends TransportGenerics> {
       const unique = [...new Map(variants.map((v) => [stableStringify(v), v])).values()]
       return unique.map((variant) => ({ params: variant, response: result.response }))
     })
-  }
-
-  private reset(): void {
-    this.variants.clear()
-    this.bidAskKeys.clear()
-    this.providerKeys.clear()
-  }
-
-  private updateDemand(): void {
-    this.bidAskDemandChanged =
-      this.appliedBidAskKeys.size !== this.bidAskKeys.size ||
-      [...this.appliedBidAskKeys].some((key) => !this.bidAskKeys.has(key))
   }
 
   private warnUnmatched(key: string): void {

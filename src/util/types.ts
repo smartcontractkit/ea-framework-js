@@ -1,6 +1,6 @@
 import { FastifyReply, FastifyRequest, HookHandlerDoneFunction } from 'fastify'
 import { Adapter } from '../adapter'
-import type { InversionRequestConfig } from '../adapter/inverse'
+import type { InverseResponseField } from '../adapter/inverse'
 import { AdapterError } from '../validation/error'
 import { InputParametersDefinition, TypeFromDefinition } from '../validation/input-params'
 declare module 'fastify' {
@@ -42,8 +42,8 @@ export type AdapterRequestContext<T> = {
   /** Precalculated cache key used to get and set corresponding values from the cache and subscription sets */
   cacheKey: string
 
-  /** True when the request explicitly opts into bid/ask quote fields. */
-  requestBidAsk?: boolean
+  /** The validated `inverseResponseFields` of the request, when it has any. */
+  inverseResponseFields?: readonly InverseResponseField[]
 
   /** Normalized and validated data coming from the request body */
   data: T
@@ -125,8 +125,7 @@ type CommonAdapterRequestParams = {
   endpoint?: string
   transport?: string
   overrides?: Overrides
-  inversion?: InversionRequestConfig
-  bidAsk?: boolean
+  inverseResponseFields?: InverseResponseField[]
 }
 export type ReservedInputParameterNames = keyof CommonAdapterRequestParams
 
